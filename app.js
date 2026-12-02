@@ -1,0 +1,3669 @@
+// ============================================================================
+// 《少年股神》前端互動控制器
+// 支援：初始頁 Gmail 綁定與好友排行榜、NPC 券商當沖/借券放空、純新聞盤後快報、
+// 獨立個股頁（往右滑返回）以及 12 支股票「列表／折線圖」模式切換
+// ============================================================================
+
+(function () {
+  const LS_ACTIVE_GMAIL = 'tw_blind_stock_active_gmail_v2';
+  const LS_PROFILES = 'tw_blind_stock_profiles_v2';
+  const LS_LEADERBOARD = 'tw_blind_stock_leaderboard_v2';
+  const LS_SAVE_PREFIX = 'tw_blind_stock_save_v2_';
+
+  const dataLib = {
+    TW_STOCKS_BASE,
+    HISTORICAL_QUARTERS,
+    MORNING_PAPER_SOURCES,
+    MACRO_NEWS_TEMPLATES,
+    STOCK_NEWS_PATTERNS,
+    RUMOR_SOURCES,
+    POLICE_VIGNETTES,
+    DEFAULT_FRIEND_RECORDS,
+    getInvestorRank,
+  };
+
+  const engine = new TwStockGameEngine(dataLib);
+
+  // ---------------- 本機存檔、Gmail 綁定與好友排行榜儲存層（多重備援防意外流失） ----------------
+
+  const WIN_NAME_PREFIX = 'TW_STOCK_GOD_STORE_V2:';
+
+  function readWindowNameMap() {
+    try {
+      if (typeof window.name === 'string' && window.name.startsWith(WIN_NAME_PREFIX)) {
+        return JSON.parse(window.name.slice(WIN_NAME_PREFIX.length)) || {};
+      }
+    } catch {}
+    return {};
+  }
+
+  function writeWindowNameMap(map) {
+    try {
+      window.name = WIN_NAME_PREFIX + JSON.stringify(map);
+    } catch {}
+  }
+
+  function safeGetLS(key) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v !== null) return v;
+    } catch {}
+    try {
+      const sv = sessionStorage.getItem(key);
+      if (sv !== null) return sv;
+    } catch {}
+    const wm = readWindowNameMap();
+    return Object.prototype.hasOwnProperty.call(wm, key) ? wm[key] : null;
+  }
+
+  function safeSetLS(key, val) {
+    let savedToLS = false;
+    try {
+      localStorage.setItem(key, val);
+      savedToLS = true;
+    } catch {}
+    try {
+      sessionStorage.setItem(key, val);
+    } catch {}
+    if (!savedToLS) {
+      const wm = readWindowNameMap();
+      wm[key] = val;
+      writeWindowNameMap(wm);
+    }
+  }
+
+  function safeRemoveLS(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {}
+    try {
+      sessionStorage.removeItem(key);
+    } catch {}
+    const wm = readWindowNameMap();
+    if (Object.prototype.hasOwnProperty.call(wm, key)) {
+      delete wm[key];
+      writeWindowNameMap(wm);
+    }
+  }
+
+  function loadProfiles() {
+    try {
+      return JSON.parse(safeGetLS(LS_PROFILES) || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  function saveProfiles(profiles) {
+    safeSetLS(LS_PROFILES, JSON.stringify(profiles));
+  }
+
+  function getActiveEmail() {
+    return safeGetLS(LS_ACTIVE_GMAIL) || '';
+  }
+
+  function setActiveEmail(email) {
+    if (email) safeSetLS(LS_ACTIVE_GMAIL, email);
+    else safeRemoveLS(LS_ACTIVE_GMAIL);
+  }
+
+  function getCurrentProfile() {
+    const email = getActiveEmail();
+    if (!email) return null;
+    const profiles = loadProfiles();
+    return profiles[email] || { email, name: email.split('@')[0], seenGuide: false };
+  }
+
+  function getSaveKeyForCurrentUser() {
+    const email = getActiveEmail();
+    return LS_SAVE_PREFIX + (email ? email.toLowerCase() : 'guest');
+  }
+
+  function saveGame(force = false) {
+    if (!engine.state) return;
+    if (!force && !ui.sessionActive) return;
+    safeSetLS(getSaveKeyForCurrentUser(), engine.exportSaveData());
+  }
+
+  function hasSavedGame() {
+    return Boolean(safeGetLS(getSaveKeyForCurrentUser()));
+  }
+
+  function peekSavedGameSummary() {
+    const raw = safeGetLS(getSaveKeyForCurrentUser());
+    if (!raw) return null;
+    try {
+      const p = JSON.parse(raw);
+      if (!p || !p.year) return null;
+      const clock = p.status === 'premarket' ? '08:30 盤前' : p.status === 'postmarket' ? '13:30 盤後' : formatMinuteToClock(p.minuteIndex || 0);
+      return {
+        dateLabel: `第 ${p.year} 年 Q${p.quarter}・第 ${p.monthInQuarter} 月・第 ${p.dayInMonth} 日`,
+        clock,
+        cash: p.cash || 0,
+        debt: p.debt || 0,
+        status: p.status,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function clearSavedGame() {
+    safeRemoveLS(getSaveKeyForCurrentUser());
+  }
+
+  const LS_LB_SETTINGS = 'tw_blind_stock_lb_settings_v2';
+
+  function loadLeaderboardSettings() {
+    try {
+      const parsed = JSON.parse(safeGetLS(LS_LB_SETTINGS) || '{}');
+      return {
+        sortBy: ['netAssets', 'returnPct', 'days'].includes(parsed.sortBy) ? parsed.sortBy : 'netAssets',
+        includeBankrupt: parsed.includeBankrupt !== false,
+        defaultTab: ['all', 'settled', 'bankrupt'].includes(parsed.defaultTab) ? parsed.defaultTab : 'all',
+      };
+    } catch {
+      return { sortBy: 'netAssets', includeBankrupt: true, defaultTab: 'all' };
+    }
+  }
+
+  function saveLeaderboardSettings(settings) {
+    safeSetLS(LS_LB_SETTINGS, JSON.stringify(settings));
+  }
+
+  function loadLeaderboard() {
+    try {
+      const raw = safeGetLS(LS_LEADERBOARD);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          // 過濾掉舊版殘留的任何預設虛擬好友，確保榜單完全不含預設好友
+          return parsed.filter((x) => x && !String(x.id || '').startsWith('npc_friend_'));
+        }
+      }
+    } catch {}
+    return [];
+  }
+
+  function saveLeaderboard(list) {
+    safeSetLS(LS_LEADERBOARD, JSON.stringify(list));
+  }
+
+  function recordOutcomeToLeaderboard(statusType) {
+    // statusType: 'settled' | 'bankrupt'
+    const settings = loadLeaderboardSettings();
+    if (statusType === 'bankrupt' && !settings.includeBankrupt) return;
+
+    const s = engine.state;
+    const profile = getCurrentProfile();
+    const email = profile ? profile.email : 'guest@local';
+    const name = profile ? profile.name : '訪客投資人';
+    const net = engine.getNetAssets();
+    const totalRetPct = ((net - INITIAL_CASH) / INITIAL_CASH) * 100;
+
+    const entryId = `rec_${email}_${statusType}_y${s.year}_d${s.totalDaysElapsed}`;
+    const list = loadLeaderboard();
+    if (list.some((x) => x.id === entryId)) return;
+
+    const isSettled = statusType === 'settled' && s.annualReport;
+    const nowStr = new Date().toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' });
+
+    const newRec = {
+      id: entryId,
+      name,
+      email,
+      isSelf: true,
+      status: statusType,
+      year: s.year,
+      days: s.totalDaysElapsed,
+      netAssets: net,
+      returnPct: Number(totalRetPct.toFixed(2)),
+      grade: isSettled ? s.annualReport.rank.grade : '💀',
+      title: isSettled ? s.annualReport.rank.title : '破產清算',
+      updatedAt: `${nowStr} 紀錄`,
+    };
+
+    list.unshift(newRec);
+    saveLeaderboard(list.slice(0, 40));
+  }
+
+  function encodeShareCode(rec) {
+    const payload = {
+      n: rec.name,
+      e: rec.email,
+      s: rec.status,
+      y: rec.year,
+      d: rec.days,
+      a: Math.round(rec.netAssets),
+      r: Number(rec.returnPct.toFixed(2)),
+      g: rec.grade,
+      t: rec.title,
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    return 'TWSTK:' + btoa(bin);
+  }
+
+  function decodeShareCode(codeStr) {
+    const trimmed = (codeStr || '').trim();
+    if (!trimmed.startsWith('TWSTK:')) return null;
+    try {
+      const bin = atob(trimmed.slice(6));
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const json = new TextDecoder().decode(bytes);
+      const p = JSON.parse(json);
+      if (!p || !p.n || typeof p.a !== 'number') return null;
+      return {
+        id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: String(p.n).slice(0, 20),
+        email: String(p.e || 'friend@gmail.com').slice(0, 40),
+        status: p.s === 'bankrupt' ? 'bankrupt' : 'settled',
+        year: Number(p.y) || 1,
+        days: Number(p.d) || 240,
+        netAssets: Math.round(p.a),
+        returnPct: Number(p.r) || 0,
+        grade: String(p.g || 'B').slice(0, 4),
+        title: String(p.t || '好友戰績').slice(0, 16),
+        updatedAt: '好友匯入',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // ---------------- UI 狀態 ----------------
+
+  const ui = {
+    screen: 'landing', // 'landing' | 'game'
+    sessionActive: false, // 避免首頁尚未載入存檔時覆寫掉原本存檔
+    gameView: 'market', // 'market' | 'stock'
+    lbTab: loadLeaderboardSettings().defaultTab, // 'all' | 'settled' | 'bankrupt'
+    selectedStockId: 'semi',
+    leftTab: 'all', // 'all' | 'holdings' | 'log'
+    marketViewMode: 'list', // 'list' | 'chart'
+    homeTaiexMode: 'intraday', // 'intraday' | 'kline'
+    chartTab: 'intraday', // 'intraday' | 'kline'
+    ticketMode: 'instant', // 'instant' | 'cond'
+    orderSide: 'buy', // 'buy' | 'sell' | 'day_long' | 'day_short' | 'borrow_short'
+    orderUnit: 'lot', // 'lot' | 'odd'
+    orderQty: 1,
+    condSide: 'buy', // 'buy' | 'sell'
+    condCondition: 'lte', // 'lte' | 'gte'
+    condUnit: 'lot', // 'lot' | 'odd'
+    condQty: 1,
+    condPrice: '',
+    speed: 1,
+    paused: false,
+    activeModal: null, // null | 'confirm_reset' | 'landing_menu' | 'friends' | 'guide' | 'paper' | 'debrief' | 'rumors' | 'broker' | 'bank' | 'police' | 'annual' | 'bankrupt' | 'share_code' | 'import_friend'
+    hoverIndex: null,
+    toastTimer: null,
+    policeWorking: false,
+    policeSkipRequested: false,
+    policeSummary: null,
+    policeAnimator: null,
+    landingBgAnimator: null,
+    gmailEditing: false,
+  };
+
+  let tickAccumSeconds = 0;
+  let lastFrameTs = null;
+  let rafLoopId = null;
+  let lastOrderBookMinute = -1;
+  let cachedOrderBook = { bids: [], asks: [] };
+  let autoSaveMinCounter = 0;
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg, tone = 'info') {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.className =
+      'fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-lg border transition-all duration-200 max-w-[92vw] text-center ' +
+      (tone === 'error'
+        ? 'bg-[var(--card)] border-[var(--error)] text-[var(--error)]'
+        : tone === 'success'
+        ? 'bg-[var(--card)] border-[var(--success)] text-[var(--foreground)]'
+        : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)]');
+    el.style.opacity = '1';
+    el.style.pointerEvents = 'auto';
+    clearTimeout(ui.toastTimer);
+    ui.toastTimer = setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.pointerEvents = 'none';
+    }, 3400);
+  }
+
+  function flushEngineTickAlerts() {
+    const alerts = engine.consumeTickAlerts();
+    if (!alerts || alerts.length === 0) return false;
+    // 優先顯示強制平倉警示，否則顯示最新一筆條件單成交通知
+    const errAlert = alerts.find((a) => a.tone === 'error');
+    const chosen = errAlert || alerts[alerts.length - 1];
+    showToast(chosen.message, chosen.tone);
+    return true;
+  }
+
+  function twColorClass(val) {
+    if (val > 0.0001) return 'tw-up';
+    if (val < -0.0001) return 'tw-down';
+    return 'text-[var(--muted-foreground)]';
+  }
+
+  function twBgBadgeClass(val) {
+    if (val > 0.0001) return 'tw-up-bg';
+    if (val < -0.0001) return 'tw-down-bg';
+    return 'bg-[var(--secondary)] text-[var(--muted-foreground)]';
+  }
+
+  function formatPct(val, withSign = true) {
+    const sign = withSign && val > 0 ? '+' : '';
+    return `${sign}${val.toFixed(2)}%`;
+  }
+
+  function formatRemainingCountdown() {
+    const s = engine.state;
+    const remMins = Math.max(0, MINUTES_PER_DAY - s.minuteIndex);
+    const remRealSecs = Math.ceil((remMins / MINUTES_PER_DAY) * REAL_SECONDS_PER_DAY);
+    const mm = String(Math.floor(remRealSecs / 60)).padStart(2, '0');
+    const ss = String(remRealSecs % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  // ---------------- 主時間推進迴圈（1x = 每日 5 分鐘） ----------------
+
+  function startMainLoop() {
+    if (rafLoopId) cancelAnimationFrame(rafLoopId);
+    lastFrameTs = performance.now();
+
+    const step = (ts) => {
+      const dt = Math.min(0.25, (ts - lastFrameTs) / 1000);
+      lastFrameTs = ts;
+
+      if (
+        ui.screen === 'game' &&
+        engine.state &&
+        engine.state.status === 'trading' &&
+        !ui.paused &&
+        !ui.policeWorking &&
+        !ui.activeModal
+      ) {
+        const secsPerVirtualMin = REAL_SECONDS_PER_DAY / MINUTES_PER_DAY;
+        tickAccumSeconds += dt * ui.speed;
+        const minsToStep = Math.floor(tickAccumSeconds / secsPerVirtualMin);
+        if (minsToStep >= 1) {
+          tickAccumSeconds -= minsToStep * secsPerVirtualMin;
+          const res = engine.stepMinutes(minsToStep);
+          const hadAlert = flushEngineTickAlerts();
+          autoSaveMinCounter += minsToStep;
+          if (res.bankrupt) {
+            recordOutcomeToLeaderboard('bankrupt');
+            ui.activeModal = 'bankrupt';
+            saveGame();
+            renderAll();
+          } else if (res.closed) {
+            if (engine.state.status === 'annual_settlement') {
+              recordOutcomeToLeaderboard('settled');
+              ui.activeModal = 'annual';
+            } else {
+              ui.activeModal = 'debrief';
+            }
+            saveGame();
+            renderAll();
+          } else {
+            // 每推進 3 分鐘或觸發條件單／強制平倉即自動存檔，臨時退出絕不從頭來過
+            if (hadAlert || autoSaveMinCounter >= 3) {
+              autoSaveMinCounter = 0;
+              saveGame();
+            }
+            renderLiveTickUpdate();
+          }
+        }
+      }
+
+      rafLoopId = requestAnimationFrame(step);
+    };
+
+    rafLoopId = requestAnimationFrame(step);
+  }
+
+  // ---------------- 畫面切換：首頁 ⇄ 大盤主頁 ⇄ 獨立個股頁 ----------------
+
+  function openStockPage(stockId) {
+    ui.selectedStockId = stockId;
+    ui.hoverIndex = null;
+    lastOrderBookMinute = -1;
+    ui.gameView = 'stock';
+    // 預填預設條件單價格（目前價位 -3%，方便快速微調）
+    const curPrice = engine.state && engine.state.prices ? engine.state.prices[stockId] : 100;
+    ui.condPrice = String(roundTwseTick(curPrice * 0.97));
+    ui.condCondition = 'lte';
+    const stockView = $('view-stock');
+    if (stockView) {
+      stockView.classList.remove('stock-page-enter');
+      void stockView.offsetWidth;
+      stockView.classList.add('stock-page-enter');
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderAll();
+  }
+
+  function backToMarketPage() {
+    ui.gameView = 'market';
+    ui.hoverIndex = null;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderAll();
+  }
+
+  function goToLandingScreen() {
+    if (ui.policeWorking) return;
+    ui.paused = true;
+    ui.activeModal = null;
+    saveGame();
+    ui.screen = 'landing';
+    renderAll();
+  }
+
+  function syncLandingResetButton() {
+    const resetBtn = $('btn-landing-reset');
+    const openBtn = $('btn-landing-open-market');
+    const hasSave = hasSavedGame();
+    if (resetBtn) {
+      resetBtn.classList.toggle('hidden', !hasSave);
+    }
+    if (openBtn) {
+      openBtn.setAttribute('aria-label', hasSave ? '開市（繼續遊戲）' : '開市');
+    }
+  }
+
+  // ---------------- 全畫面總渲染 ----------------
+
+  function syncLandingBgAnimation() {
+    if (ui.screen === 'landing') {
+      const canvas = $('landing-bg-canvas');
+      if (canvas) {
+        if (!ui.landingBgAnimator) {
+          ui.landingBgAnimator = new LandingStockBgAnimator(canvas);
+        }
+        ui.landingBgAnimator.start();
+      }
+    } else if (ui.landingBgAnimator) {
+      ui.landingBgAnimator.stop();
+    }
+  }
+
+  function renderAll() {
+    const landingEl = $('screen-landing');
+    const gameEl = $('screen-game');
+    if (!landingEl || !gameEl) return;
+
+    if (ui.screen === 'landing') {
+      landingEl.classList.remove('hidden');
+      gameEl.classList.add('hidden');
+      syncLandingResetButton();
+      syncLandingBgAnimation();
+      renderModals();
+      return;
+    }
+
+    syncLandingBgAnimation();
+    landingEl.classList.add('hidden');
+    gameEl.classList.remove('hidden');
+
+    if (ui.gameView === 'market') {
+      $('view-market').classList.remove('hidden');
+      $('view-stock').classList.add('hidden');
+      renderTopBar();
+      renderPortfolioRibbon();
+      renderHomeTaiexCard();
+      renderMarketStocksPanel();
+    } else {
+      $('view-market').classList.add('hidden');
+      $('view-stock').classList.remove('hidden');
+      renderStockTopClock();
+      renderStockDetail();
+      renderStockChart();
+      renderStockPositionsStrip();
+      renderOrderBookAndFlash();
+      renderOrderTicket();
+    }
+
+    renderModals();
+  }
+
+  function renderLiveTickUpdate() {
+    if (ui.screen !== 'game') return;
+    if (ui.gameView === 'market') {
+      renderTopBar();
+      renderPortfolioRibbon();
+      renderHomeTaiexCard();
+      renderMarketStocksPanel();
+    } else {
+      renderStockTopClock();
+      renderStockDetail();
+      renderStockChart();
+      renderStockPositionsStrip();
+      renderOrderBookAndFlash();
+      renderOrderTicketPreviewOnly();
+      renderConditionalPanelLiveOnly();
+    }
+  }
+
+  function enterGameFromLanding(forceNew = false) {
+    let loaded = false;
+    if (!forceNew && hasSavedGame()) {
+      loaded = engine.importSaveData(safeGetLS(getSaveKeyForCurrentUser()));
+    }
+    ui.sessionActive = true;
+    if (!loaded) {
+      engine.createNewGame();
+      saveGame(true);
+    }
+
+    ui.screen = 'game';
+    ui.gameView = 'market';
+    ui.paused = false;
+
+    if (!loaded) {
+      // 進遊戲後、第 1 天開始前的規則與早報閱讀說明
+      ui.activeModal = 'guide';
+    } else if (engine.state.status === 'premarket') {
+      ui.activeModal = 'paper';
+    } else if (engine.state.status === 'postmarket') {
+      ui.activeModal = 'debrief';
+    } else if (engine.state.status === 'annual_settlement') {
+      ui.activeModal = 'annual';
+    } else if (engine.state.status === 'bankrupt') {
+      ui.activeModal = 'bankrupt';
+    } else {
+      ui.activeModal = null;
+    }
+
+    renderAll();
+  }
+
+  // ---------------- 視圖一：大盤主畫面渲染 ----------------
+
+  function renderTopBar() {
+    const s = engine.state;
+    const profile = getCurrentProfile();
+    $('top-date').textContent = `第 ${s.year} 年 Q${s.quarter}・第 ${s.monthInQuarter} 月・第 ${s.dayInMonth}/${TRADING_DAYS_PER_MONTH} 日`;
+    $('top-account-pill').textContent = profile ? `📧 ${profile.name} (${profile.email})` : '👤 訪客模式（可回首頁綁定 Gmail）';
+
+    const clockEl = $('top-clock');
+    const countdownEl = $('top-countdown');
+    const statusPill = $('top-status-pill');
+
+    if (s.status === 'premarket') {
+      clockEl.textContent = '08:30';
+      countdownEl.textContent = '05:00';
+      statusPill.textContent = '盤前準備';
+      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--foreground)]';
+    } else if (s.status === 'trading') {
+      clockEl.textContent = formatMinuteToClock(s.minuteIndex);
+      countdownEl.textContent = formatRemainingCountdown();
+      statusPill.textContent = ui.paused ? '已暫停' : '盤中交易';
+      statusPill.className = ui.paused
+        ? 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]'
+        : 'px-2 py-0.5 rounded-full text-xs font-semibold tw-up-bg';
+    } else if (s.status === 'postmarket') {
+      clockEl.textContent = '13:30';
+      countdownEl.textContent = '收盤';
+      statusPill.textContent = '盤後';
+      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    } else if (s.status === 'annual_settlement') {
+      clockEl.textContent = '年結';
+      countdownEl.textContent = `Y${s.year}完`;
+      statusPill.textContent = '年度結算';
+      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]';
+    } else {
+      clockEl.textContent = '清算';
+      countdownEl.textContent = '破產';
+      statusPill.textContent = '遊戲結束';
+      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold tw-down-bg';
+    }
+
+    [1, 3, 10].forEach((spd) => {
+      const btn = $(`btn-speed-${spd}`);
+      if (!btn) return;
+      const active = !ui.paused && ui.speed === spd;
+      btn.className = active
+        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    });
+    const pauseBtn = $('btn-pause');
+    if (pauseBtn) {
+      pauseBtn.textContent = ui.paused ? '▶' : '⏸';
+      pauseBtn.className = ui.paused
+        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    }
+
+    const badge = $('rumor-badge');
+    if (badge) {
+      if (s.unreadRumors > 0) {
+        badge.textContent = s.unreadRumors;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+
+    const bankDot = $('bank-debt-dot');
+    if (bankDot) bankDot.classList.toggle('hidden', s.debt <= 0);
+
+    const hasBrokerActivity =
+      Object.keys(s.borrowedPool || {}).length > 0 ||
+      Object.keys(s.borrowShorts || {}).length > 0 ||
+      Object.keys(s.dayShorts || {}).length > 0 ||
+      Object.keys(s.dayLongs || {}).length > 0;
+    const brokerDot = $('broker-active-dot');
+    if (brokerDot) brokerDot.classList.toggle('hidden', !hasBrokerActivity);
+  }
+
+  function renderPortfolioRibbon() {
+    const s = engine.state;
+    const net = engine.getNetAssets();
+    const portVal = engine.getPortfolioValue();
+    const dayLongPnL = engine.getDayLongUnrealizedPnL();
+    const dayLongNotional = engine.getTotalDayLongNotional();
+    const shortPnL = engine.getShortUnrealizedPnL();
+    const shortNotional = engine.getTotalShortNotional();
+    const totalLongCost = Object.values(s.holdings).reduce((acc, p) => acc + p.shares * p.avgCost, 0);
+    const longPnL = Math.round(portVal - totalLongCost);
+    const totalRetPct = ((net - INITIAL_CASH) / INITIAL_CASH) * 100;
+    const estInt = engine.getEstimatedQuarterlyInterest();
+    const daysToInt = engine.getDaysUntilQuarterInterest();
+    const dailyBorrowFee = engine.getEstimatedDailyBorrowFee();
+
+    $('stat-net').textContent = formatCurrency(net);
+    $('stat-net-sub').innerHTML = `<span class="${twColorClass(totalRetPct)}">累計 ${formatPct(totalRetPct)}</span>`;
+
+    $('stat-cash').textContent = formatCurrency(s.cash);
+    $('stat-cash-sub').textContent = s.policeDaysWorked > 0 ? `警薪累計 ${formatCurrency(s.totalPoliceIncome)}` : '可隨時下單或還款';
+
+    $('stat-holdings').textContent = formatCurrency(portVal);
+    if (dayLongNotional > 0 || shortNotional > 0) {
+      const dtPnL = dayLongPnL + shortPnL;
+      $('stat-holdings-sub').innerHTML = `當沖／空單浮盈 <span class="${twColorClass(dtPnL)} font-semibold">${dtPnL >= 0 ? '+' : ''}${formatCurrency(dtPnL)}</span>`;
+    } else if (portVal > 0) {
+      $('stat-holdings-sub').innerHTML = `多頭浮盈 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>`;
+    } else {
+      $('stat-holdings-sub').textContent = '目前空手觀望';
+    }
+
+    $('stat-debt').textContent = formatCurrency(s.debt);
+    if (s.debt > 0) {
+      $('stat-debt-sub').textContent = `季息3% ≈ ${formatCurrency(estInt)}（${daysToInt}日後扣・跌30%強平）`;
+    } else if (dailyBorrowFee > 0) {
+      $('stat-debt-sub').textContent = `每日借券費 ≈ ${formatCurrency(dailyBorrowFee)}`;
+    } else {
+      $('stat-debt-sub').textContent = '無負債（季利率 3%・無上限）';
+    }
+
+    const dangerBanner = $('danger-banner');
+    if (dangerBanner) {
+      const levNotional = s.debt + shortNotional + dayLongNotional;
+      if (levNotional > 0 && net > 0 && (net < estInt * 1.5 || net < levNotional * 0.14)) {
+        dangerBanner.classList.remove('hidden');
+        dangerBanner.textContent = `⚠️ 淨值危機警報！目前總淨資產 ${formatCurrency(net)}，請注意槓桿／當沖風險，淨值歸零或負數將立即強制清算！`;
+      } else {
+        dangerBanner.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderHomeTaiexCard() {
+    const s = engine.state;
+    const diff = s.taiex - s.taiexPrevClose;
+    const pct = (diff / Math.max(1, s.taiexPrevClose)) * 100;
+
+    $('home-taiex-value').textContent = s.taiex.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    $('home-taiex-value').className = `text-lg sm:text-xl font-black font-mono tabular-nums ${twColorClass(diff)}`;
+    $('home-taiex-change').textContent = `${diff >= 0 ? '▲' : '▼'}${Math.abs(diff).toFixed(1)} (${formatPct(pct)})`;
+    $('home-taiex-change').className = `text-xs font-mono font-bold tabular-nums ${twColorClass(diff)}`;
+
+    $('btn-home-taiex-intraday').className =
+      ui.homeTaiexMode === 'intraday'
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    $('btn-home-taiex-kline').className =
+      ui.homeTaiexMode === 'kline'
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+
+    const startDayBtn = $('btn-home-start-day');
+    if (startDayBtn) {
+      startDayBtn.classList.toggle('hidden', s.status !== 'premarket');
+    }
+
+    const canvas = $('taiex-home-canvas');
+    if (!canvas) return;
+    if (ui.homeTaiexMode === 'intraday') {
+      const tPrices = s.currentIntraday.taiexRel.map((r) => s.taiexPrevClose * r);
+      drawIntradayChart(canvas, {
+        prices: tPrices,
+        volumes: null,
+        prevClose: s.taiexPrevClose,
+        currentMinute: s.status === 'premarket' ? 0 : s.minuteIndex,
+        hoverIndex: null,
+        isIndex: true,
+      });
+    } else {
+      const todayCandle =
+        s.status === 'trading'
+          ? {
+              label: '今日',
+              open: s.taiexPrevClose * s.currentIntraday.taiexRel[0],
+              high: Math.max(...s.currentIntraday.taiexRel.slice(0, s.minuteIndex + 1).map((r) => s.taiexPrevClose * r)),
+              low: Math.min(...s.currentIntraday.taiexRel.slice(0, s.minuteIndex + 1).map((r) => s.taiexPrevClose * r)),
+              close: s.taiex,
+            }
+          : null;
+      drawKlineChart(canvas, {
+        history: s.taiexHistory,
+        todayCandle,
+        hoverIndex: null,
+        isIndex: true,
+      });
+    }
+  }
+
+  function countActivePositions() {
+    const s = engine.state;
+    const condIds = (s.conditionalOrders || []).map((o) => o.stockId);
+    const set = new Set([
+      ...Object.keys(s.holdings || {}),
+      ...Object.keys(s.dayLongs || {}),
+      ...Object.keys(s.dayShorts || {}),
+      ...Object.keys(s.borrowShorts || {}),
+      ...Object.keys(s.borrowedPool || {}),
+      ...condIds,
+    ]);
+    return set.size;
+  }
+
+  function renderMarketStocksPanel() {
+    const s = engine.state;
+    const container = $('market-stocks-container');
+    if (!container) return;
+
+    $('tab-left-holdings').textContent = `我的倉位 (${countActivePositions()})`;
+
+    ['all', 'holdings', 'log'].forEach((t) => {
+      const el = $(`tab-left-${t}`);
+      if (!el) return;
+      el.className =
+        ui.leftTab === t
+          ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    });
+
+    // 列表 / 折線圖 觀看模式切換鈕樣式
+    $('btn-view-list').className =
+      ui.marketViewMode === 'list'
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+        : 'px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    $('btn-view-chart').className =
+      ui.marketViewMode === 'chart'
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+        : 'px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    const modeHint = $('view-mode-hint');
+    if (modeHint) modeHint.textContent = ui.marketViewMode === 'chart' ? '目前：12 檔即時折線圖' : '目前：清單報價';
+
+    if (ui.leftTab === 'log') {
+      if (s.tradeLog.length === 0) {
+        container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">尚無成交紀錄，點擊任一個股即可進場交易！</div>`;
+        return;
+      }
+      const sideLabel = {
+        buy: { txt: '買多', cls: 'tw-up-bg' },
+        sell: { txt: '賣多', cls: 'tw-down-bg' },
+        cond_buy: { txt: '條件買', cls: 'tw-up-bg' },
+        cond_sell: { txt: '條件賣', cls: 'tw-down-bg' },
+        force_liq: { txt: '🚨強平', cls: 'tw-limit-down' },
+        day_long: { txt: '當沖多', cls: 'tw-up-soft' },
+        day_long_sell: { txt: '沖多平', cls: 'bg-[var(--secondary)] text-[var(--foreground)]' },
+        day_short: { txt: '當沖空', cls: 'tw-short-soft' },
+        day_cover: { txt: '當沖補', cls: 'bg-[var(--secondary)] text-[var(--foreground)]' },
+        borrow_short: { txt: '借券空', cls: 'tw-short-soft' },
+        borrow_cover: { txt: '還券補', cls: 'bg-[var(--secondary)] text-[var(--foreground)]' },
+      };
+      container.innerHTML = `<div class="divide-y divide-[var(--card-border)]">${s.tradeLog
+        .map((tr) => {
+          const sl = sideLabel[tr.side] || { txt: tr.side, cls: 'bg-[var(--secondary)]' };
+          return `
+          <div class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-1.5 py-0.5 rounded font-bold ${sl.cls}">${sl.txt}</span>
+                <span class="font-bold">${tr.name}</span>
+                <span class="text-[var(--muted-foreground)] tabular-nums">${tr.qty.toLocaleString()}股 @ ${formatTwsePrice(tr.price)}</span>
+              </div>
+              <div class="text-[var(--muted-foreground)] mt-0.5 tabular-nums">${tr.time}</div>
+            </div>
+            <div class="text-right shrink-0 tabular-nums font-mono">
+              <div class="font-semibold">${formatCurrency(tr.total)}</div>
+              ${tr.pnl !== null ? `<div class="${twColorClass(tr.pnl)} font-bold">${tr.pnl >= 0 ? '+' : ''}${formatCurrency(tr.pnl)}</div>` : ''}
+            </div>
+          </div>`;
+        })
+        .join('')}</div>`;
+      return;
+    }
+
+    const list =
+      ui.leftTab === 'holdings'
+        ? TW_STOCKS_BASE.filter(
+            (st) =>
+              (s.holdings[st.id] && s.holdings[st.id].shares > 0) ||
+              (s.dayLongs && s.dayLongs[st.id] && s.dayLongs[st.id].shares > 0) ||
+              (s.dayShorts[st.id] && s.dayShorts[st.id].shares > 0) ||
+              (s.borrowShorts[st.id] && s.borrowShorts[st.id].shares > 0) ||
+              (s.borrowedPool[st.id] && s.borrowedPool[st.id] > 0) ||
+              (s.conditionalOrders || []).some((o) => o.stockId === st.id)
+          )
+        : TW_STOCKS_BASE;
+
+    if (list.length === 0) {
+      container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">目前沒有任何持股、當沖、空單或條件單！</div>`;
+      return;
+    }
+
+    const fmtLots = (sh) => (sh >= 1000 && sh % 1000 === 0 ? `${sh / 1000}張` : `${sh.toLocaleString()}股`);
+
+    const buildPosBadges = (stId, price) => {
+      const parts = [];
+      const pos = s.holdings[stId];
+      if (pos && pos.shares > 0) {
+        const pnlPct = ((price - pos.avgCost) / pos.avgCost) * 100;
+        parts.push(`<span class="text-xs font-semibold tabular-nums ${twColorClass(pnlPct)}">多 ${fmtLots(pos.shares)} (${formatPct(pnlPct)})</span>`);
+        if (pos.loanShares > 0 && s.debt > 0 && pos.loanAvgCost > 0) {
+          const liqPrice = pos.loanAvgCost * (1 - LOAN_FORCE_LIQUIDATION_DROP);
+          parts.push(`<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-semibold tabular-nums">⚠️強平 ${formatTwsePrice(liqPrice)}</span>`);
+        }
+      }
+      const dl = (s.dayLongs || {})[stId];
+      if (dl && dl.shares > 0) {
+        const pnl = Math.round(dl.shares * price - dl.costBasisLocked);
+        parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-up-soft font-semibold tabular-nums">⚡沖多 ${fmtLots(dl.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
+      }
+      const ds = s.dayShorts[stId];
+      if (ds && ds.shares > 0) {
+        const pnl = Math.round(ds.proceedsLocked - ds.shares * price);
+        parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-short-soft font-semibold tabular-nums">⚡沖空 ${fmtLots(ds.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
+      }
+      const bs = s.borrowShorts[stId];
+      if (bs && bs.shares > 0) {
+        const pnl = Math.round(bs.proceedsLocked - bs.shares * price);
+        parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-short-soft font-semibold tabular-nums">🔻券空 ${fmtLots(bs.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
+      }
+      const bp = s.borrowedPool[stId];
+      if (bp && bp > 0) {
+        parts.push(`<span class="text-xs text-[var(--muted-foreground)]">可空券 ${fmtLots(bp)}</span>`);
+      }
+      const condCnt = (s.conditionalOrders || []).filter((o) => o.stockId === stId).length;
+      if (condCnt > 0) {
+        parts.push(`<span class="text-xs px-1.5 py-0.2 rounded bg-[var(--secondary)] text-[var(--foreground)] font-semibold">🎯條件×${condCnt}</span>`);
+      }
+      return parts.join(' ');
+    };
+
+    if (ui.marketViewMode === 'chart') {
+      // 📈 折線圖卡片模式：12 檔個股即時迷你折線圖！
+      container.innerHTML = `<div class="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">${list
+        .map((st) => {
+          const price = s.prices[st.id];
+          const prev = s.prevCloses[st.id];
+          const diff = price - prev;
+          const pct = (diff / prev) * 100;
+          const limits = s.currentDayPlan.stocks[st.id].limits;
+          const isLimitUp = price >= limits.up && s.status !== 'premarket';
+          const isLimitDown = price <= limits.down && s.status !== 'premarket';
+          const pctBadge = isLimitUp
+            ? `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>`
+            : isLimitDown
+            ? `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>`
+            : `<span class="px-1.5 py-0.5 rounded text-xs font-semibold tabular-nums ${twBgBadgeClass(diff)}">${formatPct(pct)}</span>`;
+          const posHtml = buildPosBadges(st.id, price);
+
+          return `
+          <button data-stock-id="${st.id}" class="stock-card-btn text-left p-2.5 rounded-2xl bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] transition flex flex-col gap-1.5">
+            <div class="flex items-start justify-between gap-1">
+              <div class="min-w-0">
+                <div class="font-extrabold text-sm truncate">${st.name}</div>
+                <div class="text-xs text-[var(--muted-foreground)] truncate">${st.code}・${st.sector}</div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="font-mono font-black text-sm tabular-nums ${twColorClass(diff)}">${formatTwsePrice(price)}</div>
+                <div class="mt-0.5">${pctBadge}</div>
+              </div>
+            </div>
+            <div class="w-full h-[58px]">
+              <canvas class="mini-stock-canvas w-full h-full block" data-stock-id="${st.id}"></canvas>
+            </div>
+            ${posHtml ? `<div class="flex flex-wrap gap-1 pt-0.5 border-t border-[var(--card-border)]">${posHtml}</div>` : ''}
+          </button>`;
+        })
+        .join('')}</div>`;
+
+      // 繪製全部 12 張迷你折線圖
+      container.querySelectorAll('.mini-stock-canvas').forEach((canvas) => {
+        const stId = canvas.dataset.stockId;
+        const useIntraday = s.status !== 'premarket' && s.minuteIndex >= 3;
+        if (useIntraday) {
+          const pts = s.currentIntraday.series[stId].prices.slice(0, s.minuteIndex + 1);
+          drawMiniStockSparkline(canvas, { points: pts, refPrice: s.prevCloses[stId], totalSlots: 271 });
+        } else {
+          const hist = (s.stockHistory[stId] || []).slice(-15).map((c) => c.close);
+          const pts = [...hist, s.prices[stId]];
+          drawMiniStockSparkline(canvas, { points: pts, refPrice: pts[0] || s.prevCloses[stId], totalSlots: pts.length });
+        }
+      });
+
+      container.querySelectorAll('.stock-card-btn').forEach((btn) => {
+        btn.addEventListener('click', () => openStockPage(btn.dataset.stockId));
+      });
+      return;
+    }
+
+    // 📋 列表模式
+    container.innerHTML = `<div class="divide-y divide-[var(--card-border)]">${list
+      .map((st) => {
+        const price = s.prices[st.id];
+        const prev = s.prevCloses[st.id];
+        const diff = price - prev;
+        const pct = (diff / prev) * 100;
+        const limits = s.currentDayPlan.stocks[st.id].limits;
+        const isLimitUp = price >= limits.up && s.status !== 'premarket';
+        const isLimitDown = price <= limits.down && s.status !== 'premarket';
+        const chips = s.currentDayPlan.stocks[st.id].chips;
+
+        const pctBadge = isLimitUp
+          ? `<span class="px-2 py-0.5 rounded text-xs font-bold tw-limit-up tabular-nums">漲停</span>`
+          : isLimitDown
+          ? `<span class="px-2 py-0.5 rounded text-xs font-bold tw-limit-down tabular-nums">跌停</span>`
+          : `<span class="px-2 py-0.5 rounded text-xs font-semibold tabular-nums ${twBgBadgeClass(diff)}">${formatPct(pct)}</span>`;
+
+        const chipDot =
+          chips.chipTag === '隔日沖警戒'
+            ? `<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-medium">⚡隔日沖</span>`
+            : chips.chipTag === '土洋合買' || chips.chipTag === '外資買超' || chips.chipTag === '投信認養'
+            ? `<span class="text-xs px-1.5 py-0.2 rounded tw-up-soft">${chips.chipTag}</span>`
+            : chips.chipTag === '外資提款' || chips.chipTag === '融資偏熱'
+            ? `<span class="text-xs px-1.5 py-0.2 rounded tw-down-soft">${chips.chipTag}</span>`
+            : '';
+
+        const posHtml = buildPosBadges(st.id, price);
+
+        return `
+        <button data-stock-id="${st.id}" class="stock-row w-full text-left px-3.5 py-3 hover:bg-[var(--secondary)]/55 flex items-center justify-between gap-2 transition">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-extrabold text-sm">${st.name}</span>
+              <span class="text-xs text-[var(--muted-foreground)] font-mono">${st.code}</span>
+              <span class="text-xs px-1.5 py-0.2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">${st.sector}</span>
+              ${chipDot}
+            </div>
+            ${posHtml ? `<div class="flex items-center gap-1.5 mt-1 flex-wrap">${posHtml}</div>` : ''}
+          </div>
+          <div class="flex items-center gap-2.5 shrink-0">
+            <div class="text-right">
+              <div class="font-bold text-sm font-mono tabular-nums ${twColorClass(diff)}">${formatTwsePrice(price)}</div>
+              <div class="mt-0.5">${pctBadge}</div>
+            </div>
+            <span class="text-xs text-[var(--muted-foreground)]">›</span>
+          </div>
+        </button>`;
+      })
+      .join('')}</div>`;
+
+    container.querySelectorAll('.stock-row').forEach((btn) => {
+      btn.addEventListener('click', () => openStockPage(btn.dataset.stockId));
+    });
+  }
+
+  // ---------------- 視圖二：獨立個股交易頁面渲染 ----------------
+
+  function renderStockTopClock() {
+    const s = engine.state;
+    const clockEl = $('stock-top-clock');
+    if (clockEl) {
+      if (s.status === 'premarket') clockEl.textContent = '08:30 盤前';
+      else if (s.status === 'trading') clockEl.textContent = `${formatMinuteToClock(s.minuteIndex)}・剩 ${formatRemainingCountdown()}`;
+      else clockEl.textContent = '13:30 收盤';
+    }
+    const pBtn = $('btn-stock-pause');
+    if (pBtn) pBtn.textContent = ui.paused ? '▶' : '⏸';
+  }
+
+  function renderStockDetail() {
+    const s = engine.state;
+    const st = TW_STOCKS_BASE.find((x) => x.id === ui.selectedStockId) || TW_STOCKS_BASE[0];
+    const price = s.prices[st.id];
+    const prev = s.prevCloses[st.id];
+    const diff = price - prev;
+    const pct = (diff / prev) * 100;
+    const plan = s.currentDayPlan.stocks[st.id];
+    const chips = plan.chips;
+
+    $('detail-name').textContent = st.name;
+    $('detail-code').textContent = st.code;
+    $('detail-sector').textContent = st.sector;
+
+    const pEl = $('detail-price');
+    pEl.textContent = formatTwsePrice(price);
+    pEl.className = `text-3xl font-bold font-mono tabular-nums ${twColorClass(diff)}`;
+
+    const isLimUp = price >= plan.limits.up && s.status !== 'premarket';
+    const isLimDown = price <= plan.limits.down && s.status !== 'premarket';
+    $('detail-change').innerHTML = `<span class="font-mono tabular-nums font-semibold ${twColorClass(diff)}">${diff >= 0 ? '▲' : '▼'}${Math.abs(diff).toFixed(price >= 500 ? 0 : price >= 50 ? 1 : 2)} (${formatPct(pct)})</span> ${
+      isLimUp ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>' : ''
+    }${isLimDown ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>' : ''}`;
+
+    $('detail-open').textContent = s.status === 'premarket' ? '--' : formatTwsePrice(s.todayOpen[st.id]);
+    $('detail-high').textContent = s.status === 'premarket' ? '--' : formatTwsePrice(s.todayHigh[st.id]);
+    $('detail-low').textContent = s.status === 'premarket' ? '--' : formatTwsePrice(s.todayLow[st.id]);
+    $('detail-prev').textContent = formatTwsePrice(prev);
+    $('detail-vol').textContent = s.status === 'premarket' ? '0 張' : `${s.todayVolume[st.id].toLocaleString()} 張`;
+    $('detail-limits').innerHTML = `<span class="tw-up">${formatTwsePrice(plan.limits.up)}</span> / <span class="tw-down">${formatTwsePrice(plan.limits.down)}</span>`;
+
+    const fmtNet = (n) => `<span class="font-mono tabular-nums font-semibold ${twColorClass(n)}">${n > 0 ? '+' : ''}${n.toLocaleString()}</span>`;
+    $('chip-foreign').innerHTML = fmtNet(chips.foreignNet);
+    $('chip-trust').innerHTML = fmtNet(chips.trustNet);
+    $('chip-dealer').innerHTML = fmtNet(chips.dealerNet);
+    $('chip-margin').innerHTML = fmtNet(chips.marginChange);
+    $('chip-overnight').innerHTML =
+      chips.overnightScore >= 72
+        ? `<span class="font-bold text-amber-500 tabular-nums">${chips.overnightScore}%</span>`
+        : `<span class="tabular-nums text-[var(--muted-foreground)]">${chips.overnightScore}%</span>`;
+  }
+
+  function renderStockChart() {
+    const canvas = $('main-chart-canvas');
+    if (!canvas) return;
+    const s = engine.state;
+    const st = TW_STOCKS_BASE.find((x) => x.id === ui.selectedStockId) || TW_STOCKS_BASE[0];
+
+    ['intraday', 'kline'].forEach((t) => {
+      const btn = $(`tab-chart-${t}`);
+      if (!btn) return;
+      btn.className =
+        ui.chartTab === t
+          ? 'px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'px-3 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    });
+
+    if (ui.chartTab === 'intraday') {
+      const series = s.currentIntraday.series[st.id];
+      drawIntradayChart(canvas, {
+        prices: series.prices,
+        volumes: series.volumes,
+        prevClose: s.prevCloses[st.id],
+        currentMinute: s.status === 'premarket' ? 0 : s.minuteIndex,
+        hoverIndex: ui.hoverIndex,
+        isIndex: false,
+      });
+    } else {
+      const todayCandle =
+        s.status === 'trading'
+          ? {
+              label: '今日',
+              open: s.todayOpen[st.id],
+              high: s.todayHigh[st.id],
+              low: s.todayLow[st.id],
+              close: s.prices[st.id],
+              volume: s.todayVolume[st.id],
+            }
+          : null;
+      drawKlineChart(canvas, {
+        history: s.stockHistory[st.id],
+        todayCandle,
+        hoverIndex: ui.hoverIndex,
+        isIndex: false,
+      });
+    }
+  }
+
+  function renderStockPositionsStrip() {
+    const strip = $('stock-positions-strip');
+    if (!strip) return;
+    const s = engine.state;
+    const stId = ui.selectedStockId;
+    const price = s.prices[stId];
+
+    const longPos = s.holdings[stId];
+    const dayLong = (s.dayLongs || {})[stId];
+    const dayShort = s.dayShorts[stId];
+    const borrowShort = s.borrowShorts[stId];
+    const poolShares = s.borrowedPool[stId] || 0;
+
+    let longCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">現股多頭持股</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">尚無持股</div></div>`;
+    if (longPos && longPos.shares > 0) {
+      const pnl = Math.round(longPos.shares * (price - longPos.avgCost));
+      const pnlPct = ((price - longPos.avgCost) / longPos.avgCost) * 100;
+      const hasLoanRisk = longPos.loanShares > 0 && s.debt > 0 && longPos.loanAvgCost > 0;
+      const liqPrice = hasLoanRisk ? longPos.loanAvgCost * (1 - LOAN_FORCE_LIQUIDATION_DROP) : 0;
+      longCard = `
+        <div class="p-3 rounded-xl bg-[var(--card)] border ${hasLoanRisk ? 'border-amber-500/50' : 'border-[var(--border)]'} text-xs flex flex-col justify-center gap-0.5">
+          <div class="text-[var(--muted-foreground)]">現股持股・均價 ${formatTwsePrice(longPos.avgCost)}</div>
+          <div class="font-extrabold font-mono">${longPos.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)} / ${formatPct(pnlPct)})</span></div>
+          ${
+            hasLoanRisk
+              ? `<div class="text-[11px] font-semibold text-amber-500 mt-0.5">⚠️ 借貸部位 ${longPos.loanShares.toLocaleString()} 股・強平價 ${formatTwsePrice(liqPrice)} (-30%)</div>`
+              : ''
+          }
+        </div>`;
+    }
+
+    let dayLongCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖多單 (稅減半)</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖多單</div></div>`;
+    if (dayLong && dayLong.shares > 0) {
+      const pnl = Math.round(dayLong.shares * price - dayLong.costBasisLocked);
+      dayLongCard = `
+        <div class="p-3 rounded-xl bg-[var(--card)] border border-rose-500/50 text-xs flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="tw-up font-bold">⚡ 當沖多單・均多 ${formatTwsePrice(dayLong.avgPrice)}</div>
+            <div class="font-extrabold font-mono mt-0.5">${dayLong.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+          </div>
+          <button id="btn-close-day-long-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">全部沖銷</button>
+        </div>`;
+    }
+
+    let dayShortCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖空單 (免借券)</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖空單</div></div>`;
+    if (dayShort && dayShort.shares > 0) {
+      const pnl = Math.round(dayShort.proceedsLocked - dayShort.shares * price);
+      dayShortCard = `
+        <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/50 text-xs flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-amber-500 font-bold">⚡ 當沖空單・均空 ${formatTwsePrice(dayShort.avgPrice)}</div>
+            <div class="font-extrabold font-mono mt-0.5">${dayShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+          </div>
+          <button id="btn-cover-day-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">全部回補</button>
+        </div>`;
+    }
+
+    let borrowCard = `
+      <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-[var(--muted-foreground)]">🔻 借券留倉空單</div>
+          <div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">可空借券：${poolShares.toLocaleString()} 股</div>
+        </div>
+        <button id="btn-strip-go-broker" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0">去借券</button>
+      </div>`;
+    if (borrowShort && borrowShort.shares > 0) {
+      const pnl = Math.round(borrowShort.proceedsLocked - borrowShort.shares * price);
+      borrowCard = `
+        <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/50 text-xs flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-amber-500 font-bold">🔻 借券空單・均空 ${formatTwsePrice(borrowShort.avgPrice)}</div>
+            <div class="font-extrabold font-mono mt-0.5">${borrowShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+          </div>
+          <button id="btn-cover-borrow-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">買回還券</button>
+        </div>`;
+    }
+
+    strip.innerHTML = longCard + dayLongCard + dayShortCard + borrowCard;
+
+    const closeDayLongBtn = $('btn-close-day-long-all');
+    if (closeDayLongBtn) {
+      closeDayLongBtn.addEventListener('click', () => {
+        const res = engine.dayTradeLongSell(stId, dayLong.shares);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
+    }
+
+    const coverDayBtn = $('btn-cover-day-all');
+    if (coverDayBtn) {
+      coverDayBtn.addEventListener('click', () => {
+        const res = engine.dayTradeCover(stId, dayShort.shares);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
+    }
+
+    const coverBorrowBtn = $('btn-cover-borrow-all');
+    if (coverBorrowBtn) {
+      coverBorrowBtn.addEventListener('click', () => {
+        const res = engine.borrowShortCover(stId, borrowShort.shares);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
+    }
+
+    const goBrokerBtn = $('btn-strip-go-broker');
+    if (goBrokerBtn) {
+      goBrokerBtn.addEventListener('click', () => {
+        ui.activeModal = 'broker';
+        renderModals();
+      });
+    }
+  }
+
+  function renderOrderBookAndFlash() {
+    const s = engine.state;
+    const stId = ui.selectedStockId;
+    if (lastOrderBookMinute !== s.minuteIndex) {
+      cachedOrderBook = buildOrderBook(s.prices[stId], s.prevCloses[stId], s.todayVolume[stId] || 1000);
+      lastOrderBookMinute = s.minuteIndex;
+    }
+
+    const obEl = $('orderbook-rows');
+    if (obEl) {
+      const prev = s.prevCloses[stId];
+      const maxLots = Math.max(1, ...cachedOrderBook.bids.map((b) => b.lots), ...cachedOrderBook.asks.map((a) => a.lots));
+      let rowsHtml = '';
+      for (let i = 0; i < 5; i++) {
+        const b = cachedOrderBook.bids[i];
+        const a = cachedOrderBook.asks[i];
+        const bw = b ? Math.round((b.lots / maxLots) * 100) : 0;
+        const aw = a ? Math.round((a.lots / maxLots) * 100) : 0;
+        rowsHtml += `
+        <div class="grid grid-cols-4 gap-1 py-0.5 text-xs font-mono tabular-nums items-center">
+          <div class="relative text-right pr-1.5">
+            <div class="absolute inset-y-0 right-0 tw-up-bar rounded-sm" style="width:${bw}%"></div>
+            <span class="relative text-[var(--muted-foreground)]">${b ? b.lots : '-'}</span>
+          </div>
+          <div class="text-right pr-2 font-semibold ${b ? twColorClass(b.price - prev) : ''}">${b ? formatTwsePrice(b.price) : '-'}</div>
+          <div class="text-left pl-2 font-semibold ${a ? twColorClass(a.price - prev) : ''}">${a ? formatTwsePrice(a.price) : '-'}</div>
+          <div class="relative text-left pl-1.5">
+            <div class="absolute inset-y-0 left-0 tw-down-bar rounded-sm" style="width:${aw}%"></div>
+            <span class="relative text-[var(--muted-foreground)]">${a ? a.lots : '-'}</span>
+          </div>
+        </div>`;
+      }
+      obEl.innerHTML = rowsHtml;
+    }
+
+    const flashEl = $('flash-ticker');
+    if (flashEl) {
+      if (s.intradayFlashLog.length === 0) {
+        flashEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)] py-1">盤中暫無重大異動快訊。</div>`;
+      } else {
+        flashEl.innerHTML = s.intradayFlashLog
+          .slice(0, 6)
+          .map(
+            (f) => `
+          <div class="text-xs py-1 border-b border-[var(--card-border)] last:border-0 flex gap-2">
+            <span class="font-mono text-[var(--muted-foreground)] shrink-0">${f.clock}</span>
+            <span class="${f.tone === 'up' ? 'tw-up' : f.tone === 'down' ? 'tw-down' : f.tone === 'warn' ? 'text-amber-500 font-medium' : 'text-[var(--foreground)]'}">${f.message}</span>
+          </div>`
+          )
+          .join('');
+      }
+    }
+  }
+
+  function getOrderSharesCount() {
+    const raw = Math.max(0, Math.floor(Number(ui.orderQty) || 0));
+    return ui.orderUnit === 'lot' ? raw * 1000 : raw;
+  }
+
+  function getCondSharesCount() {
+    const raw = Math.max(0, Math.floor(Number(ui.condQty) || 0));
+    return ui.condUnit === 'lot' ? raw * 1000 : raw;
+  }
+
+  function renderOrderTicket() {
+    const s = engine.state;
+    const stockCondCount = (s.conditionalOrders || []).filter((o) => o.stockId === ui.selectedStockId).length;
+    const modeInstBtn = $('btn-ticket-mode-instant');
+    const modeCondBtn = $('btn-ticket-mode-cond');
+    if (modeInstBtn && modeCondBtn) {
+      modeCondBtn.textContent = `🎯 條件單 (${stockCondCount})`;
+      modeInstBtn.className =
+        ui.ticketMode === 'instant'
+          ? 'py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+      modeCondBtn.className =
+        ui.ticketMode === 'cond'
+          ? 'py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    }
+
+    const panelInst = $('ticket-panel-instant');
+    const panelCond = $('ticket-panel-cond');
+    if (panelInst && panelCond) {
+      panelInst.classList.toggle('hidden', ui.ticketMode !== 'instant');
+      panelCond.classList.toggle('hidden', ui.ticketMode !== 'cond');
+    }
+
+    const inactive = 'py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    $('btn-side-buy').className = ui.orderSide === 'buy' ? 'py-2 rounded-lg text-xs font-bold tw-limit-up transition' : inactive;
+    $('btn-side-sell').className = ui.orderSide === 'sell' ? 'py-2 rounded-lg text-xs font-bold tw-limit-down transition' : inactive;
+    const dayLongBtn = $('btn-side-day-long');
+    if (dayLongBtn) {
+      dayLongBtn.className = ui.orderSide === 'day_long' ? 'py-2 rounded-lg text-xs font-bold tw-limit-up transition' : inactive;
+    }
+    $('btn-side-day-short').className = ui.orderSide === 'day_short' ? 'py-2 rounded-lg text-xs font-bold tw-short-accent transition' : inactive;
+    $('btn-side-borrow-short').className = ui.orderSide === 'borrow_short' ? 'py-2 rounded-lg text-xs font-bold tw-short-accent transition' : inactive;
+
+    $('btn-unit-lot').className =
+      ui.orderUnit === 'lot'
+        ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    $('btn-unit-odd').className =
+      ui.orderUnit === 'odd'
+        ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+
+    const qtyInput = $('order-qty-input');
+    if (qtyInput && document.activeElement !== qtyInput) qtyInput.value = ui.orderQty;
+    $('order-unit-suffix').textContent = ui.orderUnit === 'lot' ? '張 (×1,000股)' : '股 (零股)';
+
+    renderOrderTicketPreviewOnly();
+    renderConditionalPanel();
+  }
+
+  function renderConditionalPanelLiveOnly() {
+    const s = engine.state;
+    const stId = ui.selectedStockId;
+    const stockCondCount = (s.conditionalOrders || []).filter((o) => o.stockId === stId).length;
+    const modeCondBtn = $('btn-ticket-mode-cond');
+    if (modeCondBtn) modeCondBtn.textContent = `🎯 條件單 (${stockCondCount})`;
+    const hintEl = $('cond-cur-price-hint');
+    if (hintEl) hintEl.textContent = `現價 ${formatTwsePrice(s.prices[stId])}`;
+    if (ui.ticketMode === 'cond') {
+      renderConditionalOrdersListOnly();
+    }
+  }
+
+  function renderConditionalOrdersListOnly() {
+    const s = engine.state;
+    const stId = ui.selectedStockId;
+    const allOrders = s.conditionalOrders || [];
+    const list = allOrders.filter((o) => o.stockId === stId);
+
+    const allCntEl = $('cond-all-count');
+    if (allCntEl) allCntEl.textContent = `全市場共 ${allOrders.length} 筆`;
+
+    const listEl = $('stock-cond-orders-list');
+    if (!listEl) return;
+    if (list.length === 0) {
+      listEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)] py-2 text-center bg-[var(--background)] rounded-xl border border-[var(--border)]">本股目前沒有掛單中的條件單</div>`;
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((o) => {
+        const isBuy = o.side === 'buy';
+        const condTxt = o.condition === 'lte' ? '≤' : '≥';
+        const qtyStr = o.qty >= 1000 && o.qty % 1000 === 0 ? `${o.qty / 1000}張` : `${o.qty.toLocaleString()}股`;
+        return `
+        <div class="px-2.5 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="px-1.5 py-0.5 rounded font-bold ${isBuy ? 'tw-up-bg' : 'tw-down-bg'}">${isBuy ? '自動買入' : '自動賣出'}</span>
+              <span class="font-mono font-bold tabular-nums">${condTxt} ${formatTwsePrice(o.targetPrice)} 元</span>
+              <span class="text-[var(--muted-foreground)] font-mono">${qtyStr}</span>
+            </div>
+          </div>
+          <button data-cancel-cond="${o.id}" class="btn-cancel-cond px-2 py-1 rounded-lg bg-[var(--secondary)] text-xs font-semibold hover:text-[var(--error)] shrink-0">取消</button>
+        </div>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.btn-cancel-cond').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = engine.cancelConditionalOrder(btn.dataset.cancelCond);
+        showToast(res.message, res.ok ? 'info' : 'error');
+        saveGame();
+        renderOrderTicket();
+      });
+    });
+  }
+
+  function renderConditionalPanel() {
+    const s = engine.state;
+    const stId = ui.selectedStockId;
+    const inactive = 'py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)] transition';
+    const buyBtn = $('btn-cond-buy');
+    const sellBtn = $('btn-cond-sell');
+    if (buyBtn && sellBtn) {
+      buyBtn.className = ui.condSide === 'buy' ? 'py-2 rounded-lg text-xs font-bold tw-limit-up transition' : inactive;
+      sellBtn.className = ui.condSide === 'sell' ? 'py-2 rounded-lg text-xs font-bold tw-limit-down transition' : inactive;
+    }
+    const lteBtn = $('btn-cond-lte');
+    const gteBtn = $('btn-cond-gte');
+    if (lteBtn && gteBtn) {
+      lteBtn.className =
+        ui.condCondition === 'lte'
+          ? 'py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] transition';
+      gteBtn.className =
+        ui.condCondition === 'gte'
+          ? 'py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+          : 'py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] transition';
+    }
+    const lotBtn = $('btn-cond-lot');
+    const oddBtn = $('btn-cond-odd');
+    if (lotBtn && oddBtn) {
+      lotBtn.className =
+        ui.condUnit === 'lot'
+          ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+          : 'px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+      oddBtn.className =
+        ui.condUnit === 'odd'
+          ? 'px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+          : 'px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    }
+
+    const priceIn = $('cond-price-input');
+    if (priceIn && document.activeElement !== priceIn) priceIn.value = ui.condPrice;
+    const qtyIn = $('cond-qty-input');
+    if (qtyIn && document.activeElement !== qtyIn) qtyIn.value = ui.condQty;
+    const sufEl = $('cond-unit-suffix');
+    if (sufEl) sufEl.textContent = ui.condUnit === 'lot' ? '張 (×1,000股)' : '股 (零股)';
+    const hintEl = $('cond-cur-price-hint');
+    if (hintEl) hintEl.textContent = `現價 ${formatTwsePrice(s.prices[stId])}`;
+
+    const submitCondBtn = $('btn-submit-cond');
+    if (submitCondBtn) {
+      const sh = getCondSharesCount();
+      const condSym = ui.condCondition === 'lte' ? '≤' : '≥';
+      const pTxt = ui.condPrice ? `${ui.condPrice}元` : '--元';
+      submitCondBtn.textContent = `🎯 設定條件單：${condSym} ${pTxt} 自動${ui.condSide === 'buy' ? '買入' : '賣出'} ${sh.toLocaleString()} 股`;
+    }
+
+    renderConditionalOrdersListOnly();
+  }
+
+  function renderOrderTicketPreviewOnly() {
+    const s = engine.state;
+    const st = TW_STOCKS_BASE.find((x) => x.id === ui.selectedStockId) || TW_STOCKS_BASE[0];
+    const shares = getOrderSharesCount();
+    const bannerEl = $('order-mode-banner');
+    const previewEl = $('order-preview-box');
+    const submitBtn = $('btn-submit-order');
+
+    const availPool = s.borrowedPool[st.id] || 0;
+    const availMargin = engine.getShortMarginAvailable();
+
+    if (ui.orderSide === 'buy') {
+      const debtWarn = s.debt > 0 ? '⚠️ 目前有銀行借款，買進後該股跌 ≥30% 將強制平倉' : '現股買進做多';
+      bannerEl.innerHTML = `<span>可用現金：<strong class="font-mono">${formatCurrency(s.cash)}</strong></span><span class="${s.debt > 0 ? 'text-amber-500 font-semibold' : 'text-[var(--muted-foreground)]'}">${debtWarn}</span>`;
+    } else if (ui.orderSide === 'sell') {
+      const held = s.holdings[st.id] ? s.holdings[st.id].shares : 0;
+      bannerEl.innerHTML = `<span>可賣股數：<strong class="font-mono">${held.toLocaleString()} 股</strong></span><span class="text-[var(--muted-foreground)]">平倉現股多單</span>`;
+    } else if (ui.orderSide === 'day_long') {
+      bannerEl.innerHTML = `<span>⚡ <strong>現股當沖做多</strong>（證交稅減半 0.15%・13:30 前未沖將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">當沖額度 ${formatCurrency(availMargin)}</span>`;
+    } else if (ui.orderSide === 'day_short') {
+      bannerEl.innerHTML = `<span>⚡ <strong>免借券</strong>直接當沖放空（證交稅 0.15%・13:30 前未補將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">可空額度 ${formatCurrency(availMargin)}</span>`;
+    } else {
+      bannerEl.innerHTML = `<span>🔻 留倉借券庫存：<strong class="font-mono">${availPool.toLocaleString()} 股</strong>（可跨日留倉）</span><button id="btn-inline-borrow" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold">前往 NPC 券商借券</button>`;
+      const inlineBtn = $('btn-inline-borrow');
+      if (inlineBtn) {
+        inlineBtn.addEventListener('click', () => {
+          ui.activeModal = 'broker';
+          renderModals();
+        });
+      }
+    }
+
+    if (s.status === 'premarket') {
+      previewEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)]">目前為 08:30 盤前時間，按下開盤即可即時進場交易（亦可先切至「🎯 條件單」預掛買賣單）。</div>`;
+      submitBtn.textContent = '🚀 09:00 立即開盤';
+      submitBtn.className = 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition';
+      submitBtn.disabled = false;
+      return;
+    }
+
+    if (s.status !== 'trading') {
+      previewEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)]">目前非盤中交易時段。</div>`;
+      submitBtn.textContent = s.status === 'postmarket' ? '查看盤後快報 / 進入明日' : '已結束交易';
+      submitBtn.className = 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--foreground)]';
+      submitBtn.disabled = false;
+      return;
+    }
+
+    if (ui.orderSide === 'buy') {
+      const p = engine.calculateBuyPreview(st.id, shares);
+      previewEl.innerHTML =
+        p.subtotal !== undefined
+          ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">股數 / 價金</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 (0.1425%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)}</span></div>
+             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>預估實付總額</span><span class="font-mono tabular-nums ${p.valid ? '' : 'text-[var(--error)]'}">${formatCurrency(p.total)}</span></div>
+             ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
+          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
+      submitBtn.textContent = `買進 ${st.name} ${shares.toLocaleString()} 股`;
+      submitBtn.className = p.valid
+        ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-up hover:opacity-90 transition'
+        : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
+      submitBtn.disabled = !p.valid;
+    } else if (ui.orderSide === 'sell') {
+      const p = engine.calculateSellPreview(st.id, shares);
+      previewEl.innerHTML = p.valid
+        ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">股數 / 價金</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
+           <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 證交稅 (0.3%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
+           <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>預估實收 / 預估損益</span><span class="font-mono tabular-nums">${formatCurrency(p.netProceeds)} (<span class="${twColorClass(p.estPnL)}">${p.estPnL >= 0 ? '+' : ''}${formatCurrency(p.estPnL)}</span>)</span></div>`
+        : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
+      submitBtn.textContent = `賣出 ${st.name} ${shares.toLocaleString()} 股`;
+      submitBtn.className = p.valid
+        ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-down hover:opacity-90 transition'
+        : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
+      submitBtn.disabled = !p.valid;
+    } else if (ui.orderSide === 'day_long') {
+      const p = engine.calculateDayLongPreview(st.id, shares);
+      previewEl.innerHTML =
+        p.subtotal !== undefined
+          ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">當沖做多股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">買進手續費 / 平倉減半稅(0.15%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)} / ≈ ${formatCurrency(p.estCloseTax)}</span></div>
+             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>鎖定當沖多單成本</span><span class="font-mono tabular-nums">${formatCurrency(p.costLocked)}</span></div>
+             ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
+          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
+      submitBtn.textContent = `⚡ 當沖做多 ${st.name} ${shares.toLocaleString()} 股`;
+      submitBtn.className = p.valid
+        ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-up hover:opacity-90 transition'
+        : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
+      submitBtn.disabled = !p.valid;
+    } else {
+      const mode = ui.orderSide === 'day_short' ? 'day' : 'borrow';
+      const p = engine.calculateShortPreview(st.id, shares, mode);
+      previewEl.innerHTML =
+        p.subtotal !== undefined
+          ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">放空股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 證交稅 (${mode === 'day' ? '當沖0.15%' : '0.3%'})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
+             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>圈存空單擔保款</span><span class="font-mono tabular-nums">${formatCurrency(p.lockedProceeds)}</span></div>
+             ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
+          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
+      submitBtn.textContent =
+        mode === 'day'
+          ? `⚡ 當沖放空 ${st.name} ${shares.toLocaleString()} 股`
+          : `🔻 借券放空 ${st.name} ${shares.toLocaleString()} 股`;
+      submitBtn.className = p.valid
+        ? 'w-full py-3 rounded-xl text-sm font-bold tw-short-accent hover:opacity-90 transition'
+        : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
+      submitBtn.disabled = !p.valid;
+    }
+  }
+
+  // ---------------- 各種彈窗內容渲染 ----------------
+
+  function renderModals() {
+    const backdrop = $('modal-backdrop');
+    const content = $('modal-container');
+    if (!backdrop || !content) return;
+
+    if (ui.activeModal !== 'police' && ui.policeAnimator) {
+      ui.policeAnimator.stop();
+      ui.policeAnimator = null;
+    }
+
+    if (!ui.activeModal) {
+      backdrop.classList.add('hidden');
+      content.innerHTML = '';
+      return;
+    }
+
+    backdrop.classList.remove('hidden');
+
+    if (ui.activeModal === 'confirm_reset') renderConfirmResetModal(content);
+    else if (ui.activeModal === 'landing_menu') renderLandingMenuModal(content);
+    else if (ui.activeModal === 'friends') renderFriendsModal(content);
+    else if (ui.activeModal === 'guide') renderGuideModal(content);
+    else if (ui.activeModal === 'paper') renderMorningPaperModal(content);
+    else if (ui.activeModal === 'debrief') renderDebriefModal(content);
+    else if (ui.activeModal === 'rumors') {
+      engine.markRumorsRead();
+      if (ui.screen === 'game' && ui.gameView === 'market') renderTopBar();
+      renderRumorsModal(content);
+    } else if (ui.activeModal === 'broker') renderBrokerModal(content);
+    else if (ui.activeModal === 'bank') renderBankModal(content);
+    else if (ui.activeModal === 'police') renderPoliceModal(content);
+    else if (ui.activeModal === 'annual') renderAnnualModal(content);
+    else if (ui.activeModal === 'bankrupt') renderBankruptModal(content);
+    else if (ui.activeModal === 'share_code') renderShareCodeModal(content);
+    else if (ui.activeModal === 'import_friend') renderImportFriendModal(content);
+  }
+
+  // 進遊戲後、第一天開盤前的規則與早報閱讀說明（原本早報裡的 💡 提示移到這裡！）
+  function renderGuideModal(container) {
+    const isStart = engine.state.totalDaysElapsed === 0 && engine.state.status === 'premarket';
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="border-b border-[var(--border)] pb-3 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs text-[var(--muted-foreground)]">開市前必讀交易須知</div>
+            <h2 class="text-xl font-black mt-0.5">📋 遊戲規則與盤面說明</h2>
+          </div>
+          ${!isStart ? `<button id="btn-guide-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>` : ''}
+        </div>
+
+        <!-- 移自早報的 💡 閱讀須知提示 -->
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-amber-500/40 text-xs leading-relaxed flex gap-2.5">
+          <span class="text-base shrink-0">💡</span>
+          <div>
+            <div class="font-extrabold mb-0.5">財經早報與盤後快報閱讀須知</div>
+            <div class="text-[var(--muted-foreground)]">
+              每日盤前發行的早報所載皆為<strong>真實資訊</strong>，但未必涵蓋市場全貌（如隔日沖分點、毛利雜音或隱性低接買盤），股市並不一定順著早報明面方向走。請務必搭配盤面籌碼、小道消息與盤後新聞報導自行判讀！
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
+            <div class="font-bold">⏱️ 交易節奏與年度結算</div>
+            <div class="text-[var(--muted-foreground)]">每日交易 5 分鐘（可倍速／收盤），20 日為 1 月、3 月為 1 季，滿 1 年（4 季）結算年度績效並可持續挑戰下一年。</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
+            <div class="font-bold">📊 當沖做多／放空 ＆ 自動條件單</div>
+            <div class="text-[var(--muted-foreground)]">支援<strong>當沖做多與放空</strong>（稅減半 0.15%，13:30 未平自動沖銷）、留倉借券放空，並可掛<strong>自動條件單</strong>到價買賣。</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
+            <div class="font-bold">🏦 借貸強平規則 ＆ 警察／線報</div>
+            <div class="text-[var(--muted-foreground)]">銀行可無上限借款（季利率 3%），但<strong>借款買進之個股跌 ≥30% 將強制平倉</strong>；亦可當警察領月薪 7 萬、參考 80/20 小道消息。</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
+            <div class="font-bold">📱 介面操作手勢與續玩</div>
+            <div class="text-[var(--muted-foreground)]">12 支股票可切換「列表／折線圖」；進個股頁後<strong>往右滑動</strong>返回。中途退出會自動保存進度，回主頁點「開市」即可續玩！</div>
+          </div>
+        </div>
+
+        <button id="btn-guide-ok" class="w-full py-3 rounded-xl text-sm font-extrabold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">
+          ${isStart ? '明白了！領取第 1 天盤前財經早報 📰' : '關閉返回遊戲'}
+        </button>
+      </div>`;
+
+    const closeAction = () => {
+      ui.activeModal = isStart ? 'paper' : null;
+      renderModals();
+    };
+    $('btn-guide-ok').addEventListener('click', closeAction);
+    const xBtn = $('btn-guide-close');
+    if (xBtn) xBtn.addEventListener('click', closeAction);
+  }
+
+  // 盤前財經早報（已移除 💡 提示框，純粹呈現真實早報版面！）
+  function renderMorningPaperModal(container) {
+    const s = engine.state;
+    const p = s.morningPaper;
+    const isPre = s.status === 'premarket';
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="border-b-2 border-[var(--foreground)] pb-3 flex items-end justify-between gap-3">
+          <div>
+            <div class="text-xs font-mono text-[var(--muted-foreground)]">${p.dateLabel}・08:30 盤前版</div>
+            <h2 class="text-xl sm:text-2xl font-black tracking-tight mt-0.5">📰 ${p.source}</h2>
+          </div>
+          <div class="text-right text-xs shrink-0 whitespace-nowrap">
+            <div class="text-[var(--muted-foreground)]">昨日加權收盤</div>
+            <div class="font-mono font-bold text-sm tabular-nums">${p.taiexPrev.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</div>
+          </div>
+        </div>
+
+        <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+          <span class="inline-block px-2 py-0.5 rounded text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">頭版大盤焦點</span>
+          <h3 class="text-base font-extrabold leading-snug">${p.macro.headline}</h3>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${p.macro.body}</p>
+        </div>
+
+        <div class="space-y-2.5">
+          <div class="text-xs font-bold text-[var(--muted-foreground)]">焦點個股動態</div>
+          ${p.stockBriefs
+            .map(
+              (b) => `
+            <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-xs font-bold">${b.headline}</span>
+                <span class="text-xs px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] shrink-0">${b.tag}</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${b.body}</p>
+            </div>`
+            )
+            .join('')}
+        </div>
+
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1.5">
+          <div class="font-bold">📊 昨日盤後公開籌碼摘要</div>
+          <div class="flex flex-wrap gap-x-4 gap-y-1">
+            <span>外資買超居冠：<strong>${p.chipDigest.topForeignBuy.name}</strong> (<span class="tw-up font-mono">+${p.chipDigest.topForeignBuy.net.toLocaleString()}張</span>)</span>
+            <span>外資賣超居冠：<strong>${p.chipDigest.topForeignSell.name}</strong> (<span class="tw-down font-mono">${p.chipDigest.topForeignSell.net.toLocaleString()}張</span>)</span>
+          </div>
+          ${
+            p.chipDigest.overnightAlerts.length > 0
+              ? `<div class="text-amber-500 font-medium">券商分點短線活絡：${p.chipDigest.overnightAlerts.join('、')}</div>`
+              : `<div class="text-[var(--muted-foreground)]">昨日各權值股分點進出維持常態。</div>`
+          }
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+          ${
+            isPre
+              ? `<div class="flex flex-wrap gap-1.5">
+                  <button id="btn-paper-rumors" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">🤫 小道消息 ${s.unreadRumors > 0 ? `(${s.unreadRumors})` : ''}</button>
+                  <button id="btn-paper-broker" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">📊 券商借券</button>
+                  <button id="btn-paper-bank" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+                  <button id="btn-paper-police" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">👮 當警察</button>
+                </div>
+                <button id="btn-paper-open" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">🚀 09:00 正式開盤！</button>`
+              : `<span class="text-xs text-[var(--muted-foreground)]">盤中可隨時回顧今日早報</span>
+                 <button id="btn-modal-close" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">關閉返回看盤</button>`
+          }
+        </div>
+      </div>`;
+
+    if (isPre) {
+      $('btn-paper-open').addEventListener('click', () => {
+        engine.startTradingDay();
+        ui.paused = false;
+        ui.activeModal = null;
+        tickAccumSeconds = 0;
+        saveGame();
+        renderAll();
+      });
+      $('btn-paper-rumors').addEventListener('click', () => {
+        ui.activeModal = 'rumors';
+        renderModals();
+      });
+      $('btn-paper-broker').addEventListener('click', () => {
+        ui.activeModal = 'broker';
+        renderModals();
+      });
+      $('btn-paper-bank').addEventListener('click', () => {
+        ui.activeModal = 'bank';
+        renderModals();
+      });
+      $('btn-paper-police').addEventListener('click', () => {
+        ui.activeModal = 'police';
+        renderModals();
+      });
+    } else {
+      $('btn-modal-close').addEventListener('click', () => {
+        ui.activeModal = null;
+        renderModals();
+      });
+    }
+  }
+
+  // 盤後新聞快報（純粹客觀新聞報導，絕不破題說「藏雷／隱藏的坑」！）
+  function renderDebriefModal(container) {
+    const d = engine.state.lastDayDebrief;
+    if (!d) {
+      ui.activeModal = null;
+      renderModals();
+      return;
+    }
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="border-b-2 border-[var(--foreground)] pb-3 flex items-end justify-between gap-3">
+          <div>
+            <div class="text-xs font-mono text-[var(--muted-foreground)]">${d.dateLabel}・13:30 盤後版</div>
+            <h2 class="text-lg sm:text-xl font-black mt-0.5">📰 ${d.source || '台灣財經晚報'}・盤後快報</h2>
+          </div>
+          <div class="text-right">
+            <div class="text-xs text-[var(--muted-foreground)]">加權收盤</div>
+            <div class="font-mono font-bold text-sm tabular-nums ${twColorClass(d.taiexChangePct)}">${d.taiexClose.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} (${formatPct(d.taiexChangePct)})</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">收盤總淨資產</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(d.netAssets)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">今日強勢代表</div>
+            <div class="font-bold mt-0.5">${d.topGainer.stock.name} <span class="tw-up font-mono">${formatPct(d.topGainer.ret * 100)}</span></div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">今日弱勢代表</div>
+            <div class="font-bold mt-0.5">${d.topLoser.stock.name} <span class="tw-down font-mono">${formatPct(d.topLoser.ret * 100)}</span></div>
+          </div>
+        </div>
+
+        ${
+          d.forcedLiquidations && d.forcedLiquidations.length > 0
+            ? `<div class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/45 text-xs space-y-1">
+                <div class="font-bold text-rose-500">🚨 盤中借款持股強制平倉紀錄（跌幅 ≥ 30%）</div>
+                ${d.forcedLiquidations
+                  .map(
+                    (f) =>
+                      `<div>• ${f.name} (${f.code}) 跌 -${f.dropPct}%，強平 ${f.qty.toLocaleString()}股 @ ${formatTwsePrice(f.price)}，優先清償借款 ${formatCurrency(f.repaid)}（實現損益 <span class="font-mono font-bold ${twColorClass(f.realized)}">${f.realized >= 0 ? '+' : ''}${formatCurrency(f.realized)}</span>）</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        ${
+          d.autoClosedDayLongs && d.autoClosedDayLongs.length > 0
+            ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs space-y-1">
+                <div class="font-bold text-amber-500">⚡ 13:30 現股當沖多單自動沖銷通知</div>
+                ${d.autoClosedDayLongs
+                  .map(
+                    (c) =>
+                      `<div>• ${c.name} (${c.code}) ${c.qty.toLocaleString()}股 @ ${formatTwsePrice(c.price)}，結算損益 <span class="font-mono font-bold ${twColorClass(c.realized)}">${c.realized >= 0 ? '+' : ''}${formatCurrency(c.realized)}</span>（含收盤平倉費 ${formatCurrency(c.forcePenalty)}）</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        ${
+          d.autoCoveredDayShorts && d.autoCoveredDayShorts.length > 0
+            ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs space-y-1">
+                <div class="font-bold text-amber-500">⚡ 13:30 現股當沖空單自動回補通知</div>
+                ${d.autoCoveredDayShorts
+                  .map(
+                    (c) =>
+                      `<div>• ${c.name} (${c.code}) ${c.qty.toLocaleString()}股 @ ${formatTwsePrice(c.price)}，結算損益 <span class="font-mono font-bold ${twColorClass(c.realized)}">${c.realized >= 0 ? '+' : ''}${formatCurrency(c.realized)}</span>（含標借費 ${formatCurrency(c.forcePenalty)}）</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        ${
+          d.dailyBorrowFeeCharged > 0
+            ? `<div class="px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+                📊 大發證券盤後扣款：今日留倉借券費 <strong>${formatCurrency(d.dailyBorrowFeeCharged)}</strong>
+              </div>`
+            : ''
+        }
+
+        ${
+          d.quarterInterestCharged > 0
+            ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs font-semibold text-amber-500">
+                🏦 季底結息通知：富貴商銀已扣除本季 3% 借款利息 <strong>${formatCurrency(d.quarterInterestCharged)}</strong>（目前負債 ${formatCurrency(engine.state.debt)}）
+              </div>`
+            : ''
+        }
+
+        ${
+          d.newRumors && d.newRumors.length > 0
+            ? `<div class="p-3.5 rounded-xl bg-[var(--background)] border-2 border-[var(--primary)] space-y-2">
+                <div class="text-xs font-extrabold">🤫 收到最新月／季小道消息</div>
+                ${d.newRumors
+                  .map(
+                    (r) => `
+                  <div class="text-xs leading-relaxed p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)]">
+                    <div class="font-bold mb-0.5">${r.scopeLabel}・來源：${r.source}</div>
+                    <div>${r.text}</div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        <!-- 純客觀盤後新聞報導（把細節事實自然寫在新聞裡） -->
+        <div class="space-y-2.5">
+          <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+            <div class="font-extrabold">大盤盤後速報</div>
+            <p class="text-[var(--muted-foreground)] leading-relaxed">${d.macroPostNews}</p>
+          </div>
+
+          <div class="text-xs font-bold text-[var(--muted-foreground)]">今日焦點個股盤後動態</div>
+          ${(d.stockPostNews || [])
+            .map(
+              (st) => `
+            <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold">${st.name} (${st.code})・${st.sector}</span>
+                <span class="font-mono font-bold ${twColorClass(st.actualRetPct)}">收盤 ${formatPct(st.actualRetPct)}</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">${st.news}</p>
+            </div>`
+            )
+            .join('')}
+        </div>
+
+        <div class="flex flex-wrap justify-between gap-2 pt-2 border-t border-[var(--border)]">
+          <button id="btn-debrief-police" class="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-[var(--secondary)]">👮 明天起去當警察 ($7萬/月)</button>
+          <button id="btn-debrief-next" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">➡️ 進入明日盤前（閱覽明日早報）</button>
+        </div>
+      </div>`;
+
+    $('btn-debrief-next').addEventListener('click', () => {
+      engine.advanceToNextDay();
+      saveGame();
+      ui.activeModal = 'paper';
+      renderAll();
+    });
+    $('btn-debrief-police').addEventListener('click', () => {
+      engine.advanceToNextDay();
+      saveGame();
+      ui.activeModal = 'police';
+      renderAll();
+    });
+  }
+
+  // 新 NPC 券商：大發證券（借券與放空中心）
+  function renderBrokerModal(container) {
+    const s = engine.state;
+    const availMargin = engine.getShortMarginAvailable();
+    const dailyFee = engine.getEstimatedDailyBorrowFee();
+    const totalBorrowedLots = Object.values(s.borrowedPool || {}).reduce((a, b) => a + b, 0);
+    const totalBorrowShorts = Object.values(s.borrowShorts || {}).reduce((a, p) => a + p.shares, 0);
+    const totalDayShorts = Object.values(s.dayShorts || {}).reduce((a, p) => a + p.shares, 0);
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold">📊 大發證券・NPC 券商放空＆借券部</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">提供波段留倉借券服務；<strong>當沖放空免先借券</strong>，直接至個股頁下單！</div>
+          </div>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+        </div>
+
+        <!-- NPC 營業員對話 -->
+        <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+          <svg width="52" height="52" viewBox="0 0 64 64" class="shrink-0">
+            <circle cx="32" cy="32" r="30" fill="#0f766e"/>
+            <circle cx="32" cy="25" r="11" fill="#fed7aa"/>
+            <path d="M21 22 Q32 10 43 22 Q45 30 42 34 L22 34 Q19 30 21 22 Z" fill="#1e293b"/>
+            <circle cx="32" cy="26" r="9.5" fill="#fed7aa"/>
+            <path d="M16 56 C16 42 48 42 48 56" fill="#1e293b"/>
+            <path d="M26 42 L32 51 L38 42" fill="#f8fafc"/>
+            <circle cx="29" cy="25" r="1.5" fill="#0f172a"/>
+            <circle cx="35" cy="25" r="1.5" fill="#0f172a"/>
+            <path d="M28 30 Q32 33 36 30" fill="none" stroke="#9a3412" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <div class="text-xs leading-relaxed">
+            <div class="font-bold mb-0.5">大發證券營業員・林小姐</div>
+            <div class="text-[var(--muted-foreground)]">
+              「您好！想做<strong>當沖放空</strong>不用來借券，直接點個股頁面就能先賣後買（稅減半 0.15%，13:30 未回補自動平倉）；若想看空波段留倉過夜，就在這裡先借券再去個股放空喔！」
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">剩餘放空額度</div>
+            <div class="font-mono font-bold mt-0.5">${formatCurrency(availMargin)}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">已借未空 / 券空</div>
+            <div class="font-mono font-bold mt-0.5">${totalBorrowedLots.toLocaleString()} / ${totalBorrowShorts.toLocaleString()}股</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">盤中當沖空單</div>
+            <div class="font-mono font-bold mt-0.5">${totalDayShorts.toLocaleString()} 股</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">預估每日借券費</div>
+            <div class="font-mono font-bold mt-0.5 ${dailyFee > 0 ? 'text-amber-500' : ''}">${formatCurrency(dailyFee)}/日</div>
+          </div>
+        </div>
+
+        <div class="text-xs text-[var(--muted-foreground)] px-1">
+          借券費率：單次手續費 0.05%（最低 $20）＋ 每日借券費 0.02%；未放空之借券可隨時免費歸還立即停息。
+        </div>
+
+        <!-- 12 檔個股借券清單 -->
+        <div class="divide-y divide-[var(--card-border)] border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--background)]">
+          ${TW_STOCKS_BASE.map((st) => {
+            const p = s.prices[st.id];
+            const pool = s.borrowedPool[st.id] || 0;
+            const bs = s.borrowShorts[st.id];
+            const bsSh = bs ? bs.shares : 0;
+            return `
+            <div class="p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="min-w-0">
+                <div class="font-bold">${st.name} <span class="font-mono text-[var(--muted-foreground)]">${st.code}</span>・<span class="font-mono">${formatTwsePrice(p)}</span></div>
+                <div class="text-[var(--muted-foreground)] mt-0.5">
+                  可空借券：<strong class="text-[var(--foreground)] font-mono">${pool.toLocaleString()}股</strong>
+                  ${bsSh > 0 ? `｜已留倉空單：<strong class="text-amber-500 font-mono">${bsSh.toLocaleString()}股</strong>` : ''}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button data-borrow-id="${st.id}" data-qty="1000" class="btn-broker-borrow px-2.5 py-1 rounded-lg font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">借 1 張</button>
+                <button data-borrow-id="${st.id}" data-qty="5000" class="btn-broker-borrow px-2.5 py-1 rounded-lg font-semibold bg-[var(--secondary)] hover:opacity-85">借 5 張</button>
+                <button data-borrow-id="${st.id}" data-qty="100" class="btn-broker-borrow px-2 py-1 rounded-lg bg-[var(--secondary)]">100股</button>
+                ${
+                  pool > 0
+                    ? `<button data-return-id="${st.id}" data-qty="${pool}" class="btn-broker-return px-2 py-1 rounded-lg font-semibold tw-down-bg">還券</button>`
+                    : ''
+                }
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = engine.state.status === 'premarket' ? 'paper' : null;
+      renderAll();
+    });
+
+    container.querySelectorAll('.btn-broker-borrow').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = engine.borrowSharesFromBroker(btn.dataset.borrowId, Number(btn.dataset.qty));
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll('.btn-broker-return').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = engine.returnUnusedBorrowedShares(btn.dataset.returnId, Number(btn.dataset.qty));
+        showToast(res.message, res.ok ? 'success' : 'error');
+        saveGame();
+        renderAll();
+      });
+    });
+  }
+
+  function renderRumorsModal(container) {
+    const rumors = engine.state.rumors;
+    const verified = rumors.filter((r) => r.verified);
+    const active = rumors.filter((r) => !r.verified);
+    const trueHits = verified.filter((r) => r.isTrue).length;
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[86vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold">🤫 地下小道消息筆記本</h2>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">每月與每季收到下月／下季情報・<strong>80% 為真、20% 為假消息</strong></div>
+          </div>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+        </div>
+
+        ${
+          verified.length > 0
+            ? `<div class="px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex justify-between">
+                <span>已驗證歷史消息數：<strong>${verified.length} 則</strong></span>
+                <span>實測真實率：<strong>${Math.round((trueHits / verified.length) * 100)}%</strong>（${trueHits} 真 / ${verified.length - trueHits} 假）</span>
+              </div>`
+            : ''
+        }
+
+        <div class="space-y-2.5">
+          <div class="text-xs font-bold text-[var(--muted-foreground)]">🔥 進行中／即將驗證的情報（${active.length}）</div>
+          ${
+            active.length === 0
+              ? `<div class="text-xs text-[var(--muted-foreground)] p-3">目前沒有待驗證消息，每月底與季底都會自動送達新情報！</div>`
+              : active
+                  .map(
+                    (r) => `
+                <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-xs font-bold px-2 py-0.5 rounded ${r.scope === 'quarter' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--secondary)] text-[var(--foreground)]'}">${r.scopeLabel}</span>
+                    <span class="text-xs text-[var(--muted-foreground)]">來源：${r.source}（${r.sourceRole}）</span>
+                  </div>
+                  <p class="text-xs sm:text-sm leading-relaxed">${r.text}</p>
+                  <div class="text-xs text-[var(--muted-foreground)]">狀態：⏳ 尚未到期</div>
+                </div>`
+                  )
+                  .join('')
+          }
+        </div>
+
+        ${
+          verified.length > 0
+            ? `<div class="space-y-2 pt-2 border-t border-[var(--border)]">
+                <div class="text-xs font-bold text-[var(--muted-foreground)]">📜 歷史驗證紀錄</div>
+                ${verified
+                  .slice(0, 14)
+                  .map(
+                    (r) => `
+                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1 opacity-85">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-semibold">${r.scopeLabel}・${r.source}</span>
+                      <span class="px-2 py-0.5 rounded font-bold ${r.isTrue ? 'tw-up-bg' : 'tw-down-bg'}">${r.isTrue ? '✅ 屬實' : '❌ 假消息！'}</span>
+                    </div>
+                    <p class="text-[var(--muted-foreground)]">${r.text}</p>
+                    <div class="font-medium">事後結果：${r.actualSummary}</div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = engine.state.status === 'premarket' ? 'paper' : null;
+      renderModals();
+    });
+  }
+
+  function renderBankModal(container) {
+    const s = engine.state;
+    const net = engine.getNetAssets();
+    const estInt = engine.getEstimatedQuarterlyInterest();
+    const daysLeft = engine.getDaysUntilQuarterInterest();
+
+    let npcSpeech = '歡迎光臨富貴商銀！本行提供「無上限」信用借貸，每季只收 3% 利息，隨時借、隨時還！';
+    if (s.debt > 0 && net < estInt * 2) {
+      npcSpeech = '呃…這位貴賓，您的淨值快被下季 3% 利息吃光了！小心資產歸零強制清算喔！';
+    } else if (s.debt >= 10000000) {
+      npcSpeech = '哇！超級大戶駕到！千萬級槓桿氣勢驚人，但別忘了每季底要繳 3% 利息喔！';
+    } else if (s.debt > 0) {
+      npcSpeech = `目前您在本行借款 ${formatCurrency(s.debt)}，距離本季結息還有 ${daysLeft} 個交易日，歡迎隨時調度資金。`;
+    }
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold">🏦 富貴商銀・NPC 無上限放款部</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">無額度上限・固定季利率 <strong>0.03 (3%/季)</strong>・借款買股跌 ≥30% 強制平倉</div>
+          </div>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+        </div>
+
+        <div class="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-500 leading-relaxed">
+          ⚠️ <strong>借貸風控條款</strong>：凡有銀行借款期間買進之個股，自借貸買入均價下跌達 <strong>30% 以上</strong>將自動強制平倉並優先償還本行借款；清償全數借款後即解除強平監控。
+        </div>
+
+        <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+          <svg width="52" height="52" viewBox="0 0 64 64" class="shrink-0">
+            <circle cx="32" cy="32" r="30" fill="#1e3a8a"/>
+            <circle cx="32" cy="26" r="12" fill="#fed7aa"/>
+            <path d="M16 56 C16 42 48 42 48 56" fill="#0f172a"/>
+            <polygon points="32,42 28,54 32,58 36,54" fill="#dc2626"/>
+            <rect x="24" y="23" width="6" height="4" rx="1" fill="none" stroke="#0f172a" stroke-width="1.8"/>
+            <rect x="34" y="23" width="6" height="4" rx="1" fill="none" stroke="#0f172a" stroke-width="1.8"/>
+            <line x1="30" y1="25" x2="34" y2="25" stroke="#0f172a" stroke-width="1.5"/>
+            <path d="M27 32 Q32 36 37 32" fill="none" stroke="#9a3412" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <div class="text-xs leading-relaxed">
+            <div class="font-bold mb-0.5">放款專員・陳經理</div>
+            <div class="text-[var(--muted-foreground)]">「${npcSpeech}」</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">目前負債總額</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(s.debt)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">本季預估利息 (3%)</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5 ${estInt > 0 ? 'text-amber-500' : ''}">${formatCurrency(estInt)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] col-span-2 sm:col-span-1">
+            <div class="text-[var(--muted-foreground)]">可用現金 / 淨資產</div>
+            <div class="font-mono font-bold tabular-nums mt-0.5">${formatCurrency(s.cash)}</div>
+            <div class="text-[var(--muted-foreground)] font-mono tabular-nums">淨值 ${formatCurrency(net)}</div>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold">💰 申請借款（無上限）</span>
+            <span class="text-[var(--muted-foreground)]">距季底扣息尚餘 ${daysLeft} 交易日</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${[100000, 500000, 1000000, 5000000, 10000000]
+              .map(
+                (amt) =>
+                  `<button data-borrow="${amt}" class="btn-quick-borrow px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition">+${(amt / 10000).toLocaleString()}萬</button>`
+              )
+              .join('')}
+          </div>
+          <div class="flex gap-2">
+            <input id="bank-borrow-input" type="number" min="10000" step="10000" value="1000000" class="flex-1 px-3 py-2 rounded-lg text-xs font-mono bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+            <button id="btn-do-borrow" class="px-4 py-2 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">立即借入</button>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+          <div class="font-bold text-xs">💳 償還貸款</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${[100000, 500000, 1000000]
+              .map(
+                (amt) =>
+                  `<button data-repay="${amt}" class="btn-quick-repay px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] hover:opacity-80 transition">還 ${(amt / 10000).toLocaleString()}萬</button>`
+              )
+              .join('')}
+            <button id="btn-repay-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold tw-down-bg hover:opacity-85 transition">現金最大/全額還清</button>
+          </div>
+          <div class="flex gap-2">
+            <input id="bank-repay-input" type="number" min="1" step="10000" value="${Math.min(s.debt, s.cash)}" class="flex-1 px-3 py-2 rounded-lg text-xs font-mono bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+            <button id="btn-do-repay" class="px-4 py-2 rounded-lg text-xs font-bold bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">確認還款</button>
+          </div>
+        </div>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = engine.state.status === 'premarket' ? 'paper' : null;
+      renderAll();
+    });
+
+    container.querySelectorAll('.btn-quick-borrow').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.borrowFromBank(Number(b.dataset.borrow));
+        showToast(res.message, res.ok ? 'success' : 'error');
+        saveGame();
+        renderAll();
+      });
+    });
+
+    $('btn-do-borrow').addEventListener('click', () => {
+      const res = engine.borrowFromBank(Number($('bank-borrow-input').value));
+      showToast(res.message, res.ok ? 'success' : 'error');
+      saveGame();
+      renderAll();
+    });
+
+    container.querySelectorAll('.btn-quick-repay').forEach((b) => {
+      b.addEventListener('click', () => {
+        const res = engine.repayBank(Number(b.dataset.repay));
+        showToast(res.message, res.ok ? 'success' : 'error');
+        saveGame();
+        renderAll();
+      });
+    });
+
+    $('btn-repay-all').addEventListener('click', () => {
+      const res = engine.repayBank(Math.min(engine.state.debt, engine.state.cash));
+      showToast(res.message, res.ok ? 'success' : 'error');
+      saveGame();
+      renderAll();
+    });
+
+    $('btn-do-repay').addEventListener('click', () => {
+      const res = engine.repayBank(Number($('bank-repay-input').value));
+      showToast(res.message, res.ok ? 'success' : 'error');
+      saveGame();
+      renderAll();
+    });
+  }
+
+  function renderPoliceModal(container) {
+    const s = engine.state;
+    const sum = ui.policeSummary;
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold">👮 台灣波麗士・執勤賺薪中心</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">選擇當警察工作・<strong>一個月（20交易日）穩定領薪 NT$ 70,000</strong>（日薪 $3,500）</div>
+          </div>
+          ${
+            !ui.policeWorking
+              ? `<button id="btn-police-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>`
+              : `<span class="px-2.5 py-1 rounded-full text-xs font-bold tw-up-bg animate-pulse">執勤中...</span>`
+          }
+        </div>
+
+        <div class="rounded-xl overflow-hidden border border-[var(--border)] bg-[#0b132b]">
+          <canvas id="police-scene-canvas" class="w-full h-[200px] sm:h-[220px] block"></canvas>
+        </div>
+
+        <div id="police-panel-body" class="space-y-3">
+          ${
+            ui.policeWorking
+              ? `
+              <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex justify-between text-xs font-bold">
+                  <span id="police-prog-label">巡邏執勤進度：第 0 / 20 日</span>
+                  <span id="police-earned-label" class="tw-up font-mono tabular-nums">+$0</span>
+                </div>
+                <div class="w-full h-2.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+                  <div id="police-prog-bar" class="h-full bg-[var(--primary)] transition-all duration-150" style="width:0%"></div>
+                </div>
+                <div class="flex justify-between items-center text-xs text-[var(--muted-foreground)]">
+                  <span id="police-live-market">執勤期間股市照常波動...</span>
+                  <button id="btn-police-skip" class="px-2.5 py-1 rounded-md bg-[var(--secondary)] text-[var(--foreground)] font-semibold">⏩ 快速完成</button>
+                </div>
+              </div>`
+              : sum
+              ? `
+              <div class="p-4 rounded-xl bg-[var(--background)] border-2 border-[var(--primary)] space-y-2 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-extrabold text-sm">📄 警政署薪資入帳通知</span>
+                  <span class="font-mono font-extrabold text-base tw-up">+${formatCurrency(sum.salaryTotal)}</span>
+                </div>
+                <div class="text-[var(--muted-foreground)]">本次完成 <strong>${sum.daysWorked} 個交易日</strong>執勤！現金已自動匯入帳戶（目前淨資產 ${formatCurrency(engine.getNetAssets())}）。</div>
+                ${
+                  sum.highlights.length > 0
+                    ? `<div class="pt-2 border-t border-[var(--border)] space-y-1">
+                        <div class="font-bold">執勤期間市場重大通知：</div>
+                        ${sum.highlights.map((h) => `<div>• ${h}</div>`).join('')}
+                      </div>`
+                    : ''
+                }
+                <div class="pt-2 flex flex-wrap gap-2">
+                  <button id="btn-police-done" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">收下薪水・返回股市</button>
+                  <button id="btn-police-again" class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--secondary)]">繼續輪班</button>
+                </div>
+              </div>`
+              : `
+              <div class="text-xs text-[var(--muted-foreground)] leading-relaxed p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                執勤期間將專心維護治安（暫停手動看盤），您的多空留倉仍隨台股歷史走勢波動，月底小道消息與季底 3% 利息也會準時結算。累計已領警薪：<strong>${formatCurrency(s.totalPoliceIncome)}</strong>（共 ${s.policeDaysWorked} 日）。
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button id="btn-work-month" class="p-3.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-left hover:opacity-90 transition">
+                  <div class="text-sm font-extrabold">🚓 執勤一整個月 (20日)</div>
+                  <div class="text-xs opacity-90 mt-0.5">實領月薪 <strong>+$70,000</strong>・完整巡邏動畫</div>
+                </button>
+                <button id="btn-work-day" class="p-3.5 rounded-xl bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)] text-left hover:opacity-85 transition">
+                  <div class="text-sm font-extrabold">👮 今日值班一天 (1日)</div>
+                  <div class="text-xs text-[var(--muted-foreground)] mt-0.5">實領日薪 <strong>+$3,500</strong>・跳過今日看盤</div>
+                </button>
+              </div>`
+          }
+        </div>
+      </div>`;
+
+    const canvas = $('police-scene-canvas');
+    if (canvas) {
+      ui.policeAnimator = new PoliceSceneAnimator(canvas);
+      ui.policeAnimator.start();
+    }
+
+    const closeBtn = $('btn-police-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        ui.policeSummary = null;
+        ui.activeModal = engine.state.status === 'premarket' ? 'paper' : engine.state.status === 'postmarket' ? 'debrief' : null;
+        renderAll();
+      });
+    }
+
+    const workMonthBtn = $('btn-work-month');
+    if (workMonthBtn) workMonthBtn.addEventListener('click', () => runPoliceShift(TRADING_DAYS_PER_MONTH));
+
+    const workDayBtn = $('btn-work-day');
+    if (workDayBtn) workDayBtn.addEventListener('click', () => runPoliceShift(1));
+
+    const doneBtn = $('btn-police-done');
+    if (doneBtn) {
+      doneBtn.addEventListener('click', () => {
+        ui.policeSummary = null;
+        if (engine.state.status === 'postmarket') {
+          engine.advanceToNextDay();
+          saveGame();
+          ui.activeModal = 'paper';
+        } else if (engine.state.status === 'annual_settlement') {
+          ui.activeModal = 'annual';
+        } else if (engine.state.status === 'bankrupt') {
+          ui.activeModal = 'bankrupt';
+        } else {
+          ui.activeModal = null;
+        }
+        renderAll();
+      });
+    }
+
+    const againBtn = $('btn-police-again');
+    if (againBtn) {
+      againBtn.addEventListener('click', () => {
+        ui.policeSummary = null;
+        renderModals();
+      });
+    }
+  }
+
+  function runPoliceShift(targetDays) {
+    if (ui.policeWorking) return;
+    ui.policeWorking = true;
+    ui.policeSkipRequested = false;
+    ui.policeSummary = null;
+    renderModals();
+
+    const skipBtn = $('btn-police-skip');
+    if (skipBtn) {
+      skipBtn.addEventListener('click', () => {
+        ui.policeSkipRequested = true;
+      });
+    }
+
+    let done = 0;
+    let salaryTotal = 0;
+    const highlights = [];
+    const stepDelayMs = targetDays === 1 ? 1400 : 210;
+
+    const executeOne = () => {
+      if (!ui.policeWorking) return;
+
+      const res = engine.workPoliceSingleDay();
+      if (res.ok) {
+        done += 1;
+        salaryTotal += res.salaryEarned;
+        res.events.forEach((ev) => {
+          if (ev.type === 'rumor' || ev.type === 'interest' || ev.type === 'month_end' || ev.type === 'day_short_force_cover') {
+            highlights.push(ev.text);
+          }
+        });
+
+        if (ui.policeAnimator) {
+          ui.policeAnimator.spawnCoin(`+$${res.salaryEarned.toLocaleString()}`);
+          if (done === 1 || done % 3 === 0 || targetDays === 1) {
+            ui.policeAnimator.setSpeech(pickRandom(POLICE_VIGNETTES));
+          }
+        }
+
+        const progLabel = $('police-prog-label');
+        const earnedLabel = $('police-earned-label');
+        const progBar = $('police-prog-bar');
+        const liveMkt = $('police-live-market');
+        if (progLabel) progLabel.textContent = `巡邏執勤進度：第 ${done} / ${targetDays} 日 (${res.dateLabel})`;
+        if (earnedLabel) earnedLabel.textContent = `+${formatCurrency(salaryTotal)}`;
+        if (progBar) progBar.style.width = `${Math.round((done / targetDays) * 100)}%`;
+        if (liveMkt) liveMkt.textContent = `大盤 ${res.taiex.toFixed(1)}・目前淨資產 ${formatCurrency(res.netAssets)}`;
+        if (ui.gameView === 'market') {
+          renderTopBar();
+          renderPortfolioRibbon();
+        }
+      }
+
+      const mustStop = res.stopped || done >= targetDays;
+      if (mustStop) {
+        ui.policeWorking = false;
+        saveGame();
+
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+          renderAll();
+          return;
+        }
+        if (engine.state.status === 'annual_settlement') {
+          recordOutcomeToLeaderboard('settled');
+          showToast(`執勤 ${done} 日實領 ${formatCurrency(salaryTotal)}，已達年度結算！`, 'success');
+          ui.activeModal = 'annual';
+          renderAll();
+          return;
+        }
+
+        ui.policeSummary = { daysWorked: done, salaryTotal, highlights };
+        if (ui.policeAnimator) {
+          ui.policeAnimator.setSpeech(`辛苦了！本次勤務完成，薪水 ${formatCurrency(salaryTotal)} 已入帳！`);
+        }
+        renderModals();
+        return;
+      }
+
+      setTimeout(executeOne, ui.policeSkipRequested ? 12 : stepDelayMs);
+    };
+
+    if (ui.policeAnimator) ui.policeAnimator.setSpeech(pickRandom(POLICE_VIGNETTES));
+    setTimeout(executeOne, targetDays === 1 ? 850 : 260);
+  }
+
+  function renderAnnualModal(container) {
+    const r = engine.state.annualReport;
+    if (!r) return;
+    recordOutcomeToLeaderboard('settled');
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <div class="text-xs text-[var(--muted-foreground)]">第 ${r.year} 年度（240 個交易日）正式結算・已登錄排行榜</div>
+            <h2 class="text-xl sm:text-2xl font-black mt-0.5">🏆 年度成績單 ＆ 盲盒年份大揭曉！</h2>
+          </div>
+          <div class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <span class="text-2xl font-black ${twColorClass(r.returnPct)}">${r.rank.grade}</span>
+            <div class="text-xs">
+              <div class="font-extrabold">${r.rank.title}</div>
+              <div class="text-[var(--muted-foreground)]">年度評級</div>
+            </div>
+          </div>
+        </div>
+
+        <p class="text-xs text-[var(--muted-foreground)]">${r.rank.desc}</p>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">期末總淨資產</div>
+            <div class="text-base font-extrabold font-mono tabular-nums mt-0.5">${formatCurrency(r.endNetAssets)}</div>
+            <div class="font-mono tabular-nums ${twColorClass(r.profitAmount)}">${r.profitAmount >= 0 ? '+' : ''}${formatCurrency(r.profitAmount)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">年度總報酬率</div>
+            <div class="text-base font-extrabold font-mono tabular-nums mt-0.5 ${twColorClass(r.returnPct)}">${formatPct(r.returnPct)}</div>
+            <div class="text-[var(--muted-foreground)]">大盤 ${formatPct(r.taiexReturnPct)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">超額報酬 (Alpha)</div>
+            <div class="text-base font-extrabold font-mono tabular-nums mt-0.5 ${twColorClass(r.alphaPct)}">${formatPct(r.alphaPct)}</div>
+            <div class="text-[var(--muted-foreground)]">${r.winRate !== null ? `平倉勝率 ${r.winRate.toFixed(0)}%` : '無平倉紀錄'}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">警薪 / 息與券費</div>
+            <div class="font-mono font-bold mt-0.5 tw-up">+${formatCurrency(r.policeIncome)}</div>
+            <div class="font-mono text-amber-500">費 -${formatCurrency(r.interestPaid + (r.brokerFeePaid || 0))}</div>
+          </div>
+        </div>
+
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+          <canvas id="annual-equity-canvas" class="w-full h-[170px] block"></canvas>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs font-extrabold">🎁 本年度 4 季真實台股歷史年份大揭曉！</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${r.revealedQuarters
+              .map(
+                (q) => `
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-extrabold">第 ${q.quarter} 季 ➔ <span class="text-[var(--link)]">${q.quarterLabel}</span></span>
+                  <span class="font-mono font-bold px-1.5 py-0.5 rounded ${twBgBadgeClass(q.taiexRetPct)}">${formatPct(q.taiexRetPct)}</span>
+                </div>
+                <div class="font-bold">${q.eraTitle}</div>
+                <p class="text-[var(--muted-foreground)] leading-relaxed">${q.summary}</p>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
+          <button id="btn-annual-continue" class="flex-1 min-w-[200px] py-3 px-4 rounded-xl text-sm font-extrabold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">🔥 保留資產・挑戰第 ${r.year + 1} 年</button>
+          <button id="btn-annual-leaderboard" class="py-3 px-4 rounded-xl text-xs font-bold bg-[var(--secondary)]">🏆 好友排行＆分享</button>
+          <button id="btn-annual-restart" class="py-3 px-3 rounded-xl text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]">重開 (100萬)</button>
+        </div>
+      </div>`;
+
+    const eqCanvas = $('annual-equity-canvas');
+    if (eqCanvas) setTimeout(() => drawAnnualEquityChart(eqCanvas, r.equityCurve), 30);
+
+    $('btn-annual-continue').addEventListener('click', () => {
+      engine.continueToNextYear();
+      saveGame();
+      ui.gameView = 'market';
+      ui.activeModal = 'paper';
+      showToast(`歡迎來到第 ${engine.state.year} 年！已重新打亂 4 個歷史季度！`, 'success');
+      renderAll();
+    });
+    $('btn-annual-leaderboard').addEventListener('click', () => {
+      ui.screen = 'landing';
+      ui.lbTab = 'settled';
+      ui.activeModal = 'friends';
+      renderAll();
+    });
+    $('btn-annual-restart').addEventListener('click', () => {
+      clearSavedGame();
+      engine.createNewGame();
+      saveGame();
+      ui.gameView = 'market';
+      ui.activeModal = 'paper';
+      renderAll();
+    });
+  }
+
+  function renderBankruptModal(container) {
+    const s = engine.state;
+    const net = engine.getNetAssets();
+    const curQ = s.yearSchedule.quarters[s.quarter - 1].historicalQuarter;
+    recordOutcomeToLeaderboard('bankrupt');
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border-2 border-[var(--error)] rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="text-center space-y-1.5">
+          <div class="text-4xl">💀</div>
+          <h2 class="text-2xl font-black text-[var(--error)]">資產歸零・破產清算！</h2>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">${s.bankruptReason}</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">清算時淨資產</div>
+            <div class="text-base font-extrabold font-mono text-[var(--error)] mt-0.5">${formatCurrency(net)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">存活交易日數</div>
+            <div class="text-base font-extrabold font-mono mt-0.5">第 ${s.year} 年 Q${s.quarter}（共 ${s.totalDaysElapsed} 日）</div>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+          <div class="font-bold">本季隱藏歷史年份揭曉：</div>
+          <div>第 ${s.year} 年 Q${s.quarter} 對應 <strong>${curQ.quarterLabel} — ${curQ.eraTitle}</strong></div>
+          <p class="text-[var(--muted-foreground)]">${curQ.summary}</p>
+        </div>
+
+        <div class="flex flex-col sm:flex-row gap-2">
+          <button id="btn-bankrupt-restart" class="flex-1 py-3 rounded-xl text-sm font-extrabold bg-[var(--primary)] text-[var(--primary-foreground)]">🔄 領取 100 萬重新開市</button>
+          <button id="btn-bankrupt-home" class="py-3 px-4 rounded-xl text-xs font-bold bg-[var(--secondary)]">🏆 查看好友積分</button>
+        </div>
+      </div>`;
+
+    $('btn-bankrupt-restart').addEventListener('click', () => {
+      clearSavedGame();
+      engine.createNewGame();
+      saveGame();
+      ui.gameView = 'market';
+      ui.activeModal = 'paper';
+      renderAll();
+    });
+    $('btn-bankrupt-home').addEventListener('click', () => {
+      clearSavedGame();
+      ui.screen = 'landing';
+      ui.lbTab = 'bankrupt';
+      ui.activeModal = 'friends';
+      renderAll();
+    });
+  }
+
+  // 右上角三橫線選單：設置榜單（排序、破產收錄、清空）＋ Gmail 帳號綁定 ＋ 存檔管理
+  function renderLandingMenuModal(container) {
+    const profile = getCurrentProfile();
+    const hasSave = hasSavedGame();
+    const settings = loadLeaderboardSettings();
+    const totalRecs = loadLeaderboard().length;
+
+    container.innerHTML = `
+      <div class="modal-sheet-enter bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-lg w-full max-h-[88dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-5">
+        <div class="flex items-center justify-between border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-black tracking-wide">選單 ＆ 榜單設定</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">Gmail 帳號綁定、好友積分榜設定與存檔管理</div>
+          </div>
+          <button id="btn-modal-close" class="px-3.5 py-1.5 rounded-full border border-[var(--border)] text-xs font-semibold hover:border-[var(--foreground)]">關閉</button>
+        </div>
+
+        <!-- 1. Gmail 帳號綁定 -->
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5 text-xs">
+          <div class="font-extrabold">📧 Gmail 帳號保存與同步</div>
+          ${
+            profile && !ui.gmailEditing
+              ? `<div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="min-w-0">
+                    <div class="font-bold">${profile.name}</div>
+                    <div class="font-mono text-[var(--muted-foreground)] truncate">${profile.email}</div>
+                  </div>
+                  <div class="flex gap-1.5">
+                    <button id="btn-menu-gmail-edit" class="px-3 py-1 rounded-lg bg-[var(--secondary)] font-semibold">切換</button>
+                    <button id="btn-menu-gmail-logout" class="px-3 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--foreground)]">登出</button>
+                  </div>
+                </div>`
+              : `<div class="space-y-2">
+                  <input id="input-gmail" type="email" inputmode="email" autocapitalize="none" autocorrect="off" enterkeyhint="next" value="${profile ? profile.email : ''}" placeholder="輸入 Gmail（例：trader@gmail.com）" class="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+                  <div class="flex gap-2">
+                    <input id="input-nickname" type="text" maxlength="16" enterkeyhint="done" value="${profile ? profile.name : ''}" placeholder="顯示暱稱（選填）" class="flex-1 px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+                    <button id="btn-bind-gmail" class="px-4 py-2 rounded-xl font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">綁定</button>
+                  </div>
+                </div>`
+          }
+        </div>
+
+        <!-- 2. 榜單設定 -->
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-3 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-extrabold">🏆 榜單設定</span>
+            <span class="text-[var(--muted-foreground)]">目前已收錄 ${totalRecs} 筆積分</span>
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="block text-[var(--muted-foreground)]">好友積分排序依據</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              ${[
+                { k: 'netAssets', lbl: '最終淨資產' },
+                { k: 'returnPct', lbl: '總報酬率 %' },
+                { k: 'days', lbl: '存活交易日' },
+              ]
+                .map(
+                  (o) =>
+                    `<button data-sort="${o.k}" class="btn-lb-sort py-1.5 rounded-lg font-semibold border ${
+                      settings.sortBy === o.k
+                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                        : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)]'
+                    }">${o.lbl}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="block text-[var(--muted-foreground)]">好友頁預設顯示分類</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              ${[
+                { k: 'all', lbl: '全部紀錄' },
+                { k: 'settled', lbl: '僅年度結算' },
+                { k: 'bankrupt', lbl: '僅破產紀錄' },
+              ]
+                .map(
+                  (o) =>
+                    `<button data-deftab="${o.k}" class="btn-lb-deftab py-1.5 rounded-lg font-semibold border ${
+                      settings.defaultTab === o.k
+                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                        : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)]'
+                    }">${o.lbl}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <label class="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+            <span>破產清算時自動登錄至榜單</span>
+            <input id="chk-include-bankrupt" type="checkbox" ${settings.includeBankrupt ? 'checked' : ''} class="w-4 h-4 accent-[var(--primary)]" />
+          </label>
+
+          <div class="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--card-border)]">
+            <button id="btn-menu-share" class="py-2 rounded-xl font-semibold bg-[var(--secondary)] hover:opacity-85">📤 分享我的戰績碼</button>
+            <button id="btn-menu-import" class="py-2 rounded-xl font-semibold bg-[var(--secondary)] hover:opacity-85">📥 新增／匯入好友</button>
+          </div>
+
+          ${
+            totalRecs > 0
+              ? `<button id="btn-menu-clear-lb" class="w-full py-2 rounded-xl text-xs font-semibold border border-[var(--error)]/50 text-[var(--error)] hover:bg-[var(--error)]/10">清除全部榜單紀錄 (${totalRecs})</button>`
+              : ''
+          }
+        </div>
+
+        <!-- 3. 存檔與開局管理 -->
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 text-xs">
+          <div class="font-extrabold">🎮 遊戲存檔管理</div>
+          <div class="text-[var(--muted-foreground)]">
+            目前帳號狀態：${hasSave ? '✅ 有進行中的交易存檔（按「開市」將自動續玩）' : '尚未開局（按「開市」即領取 100 萬展開第 1 年）'}
+          </div>
+          ${
+            hasSave
+              ? `<button id="btn-menu-reset-save" class="w-full py-2 rounded-xl font-bold bg-[var(--secondary)] hover:opacity-85">放棄目前存檔・重新開新局 (100萬)</button>`
+              : ''
+          }
+        </div>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.gmailEditing = false;
+      ui.activeModal = null;
+      renderModals();
+    });
+
+    const editBtn = $('btn-menu-gmail-edit');
+    if (editBtn) {
+      editBtn.addEventListener('click', () => {
+        ui.gmailEditing = true;
+        renderModals();
+      });
+    }
+    const logoutBtn = $('btn-menu-gmail-logout');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', () => {
+        setActiveEmail('');
+        ui.gmailEditing = false;
+        syncLandingResetButton();
+        showToast('已切換為訪客模式', 'info');
+        renderModals();
+      });
+    }
+    const bindBtn = $('btn-bind-gmail');
+    if (bindBtn) {
+      bindBtn.addEventListener('click', () => {
+        const rawEmail = ($('input-gmail').value || '').trim().toLowerCase();
+        const rawName = ($('input-nickname').value || '').trim();
+        if (!rawEmail || !rawEmail.includes('@') || !rawEmail.includes('.')) {
+          showToast('請輸入有效的 Gmail 信箱格式', 'error');
+          return;
+        }
+        const profiles = loadProfiles();
+        const existing = profiles[rawEmail] || { seenGuide: false };
+        profiles[rawEmail] = {
+          ...existing,
+          email: rawEmail,
+          name: rawName || existing.name || rawEmail.split('@')[0],
+        };
+        saveProfiles(profiles);
+        setActiveEmail(rawEmail);
+        ui.gmailEditing = false;
+        syncLandingResetButton();
+        showToast(`✅ 已綁定 ${rawEmail}`, 'success');
+        renderModals();
+      });
+    }
+
+    container.querySelectorAll('.btn-lb-sort').forEach((b) => {
+      b.addEventListener('click', () => {
+        const next = { ...loadLeaderboardSettings(), sortBy: b.dataset.sort };
+        saveLeaderboardSettings(next);
+        renderModals();
+      });
+    });
+
+    container.querySelectorAll('.btn-lb-deftab').forEach((b) => {
+      b.addEventListener('click', () => {
+        const next = { ...loadLeaderboardSettings(), defaultTab: b.dataset.deftab };
+        saveLeaderboardSettings(next);
+        ui.lbTab = next.defaultTab;
+        renderModals();
+      });
+    });
+
+    $('chk-include-bankrupt').addEventListener('change', (e) => {
+      const next = { ...loadLeaderboardSettings(), includeBankrupt: Boolean(e.target.checked) };
+      saveLeaderboardSettings(next);
+      showToast(next.includeBankrupt ? '已開啟：破產紀錄自動登錄榜單' : '已關閉：破產紀錄不登錄榜單', 'info');
+    });
+
+    $('btn-menu-share').addEventListener('click', () => {
+      ui.activeModal = 'share_code';
+      renderModals();
+    });
+    $('btn-menu-import').addEventListener('click', () => {
+      ui.activeModal = 'import_friend';
+      renderModals();
+    });
+
+    const clearLbBtn = $('btn-menu-clear-lb');
+    if (clearLbBtn) {
+      clearLbBtn.addEventListener('click', () => {
+        saveLeaderboard([]);
+        showToast('已清除全部榜單紀錄', 'info');
+        renderModals();
+      });
+    }
+
+    const resetSaveBtn = $('btn-menu-reset-save');
+    if (resetSaveBtn) {
+      resetSaveBtn.addEventListener('click', () => {
+        clearSavedGame();
+        ui.activeModal = null;
+        enterGameFromLanding(true);
+      });
+    }
+  }
+
+  // 「好友」按鈕彈窗：檢視好友積分排行榜（已刪除所有預設虛擬好友！）
+  function renderFriendsModal(container) {
+    const settings = loadLeaderboardSettings();
+    const curEmail = getActiveEmail();
+    let records = loadLeaderboard();
+
+    if (ui.lbTab === 'settled') records = records.filter((r) => r.status === 'settled');
+    else if (ui.lbTab === 'bankrupt') records = records.filter((r) => r.status === 'bankrupt');
+
+    records.sort((a, b) => {
+      if (settings.sortBy === 'returnPct') return b.returnPct - a.returnPct;
+      if (settings.sortBy === 'days') return (b.days || 0) - (a.days || 0);
+      if (a.status !== b.status) return a.status === 'settled' ? -1 : 1;
+      return b.netAssets - a.netAssets;
+    });
+
+    const sortLabel =
+      settings.sortBy === 'returnPct' ? '總報酬率' : settings.sortBy === 'days' ? '存活天數' : '最終淨資產積分';
+
+    container.innerHTML = `
+      <div class="modal-sheet-enter bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[88dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-black tracking-wide">好友積分榜</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">目前依「${sortLabel}」排序（可由右上角 ☰ 選單調整榜單設定）</div>
+          </div>
+          <button id="btn-modal-close" class="px-3.5 py-1.5 rounded-full border border-[var(--border)] text-xs font-semibold hover:border-[var(--foreground)]">關閉</button>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex gap-1.5">
+            ${[
+              { k: 'all', lbl: '全部' },
+              { k: 'settled', lbl: '🏆 年度結算' },
+              { k: 'bankrupt', lbl: '💀 破產紀錄' },
+            ]
+              .map(
+                (t) =>
+                  `<button data-tab="${t.k}" class="btn-friends-tab px-3 py-1.5 rounded-full text-xs font-semibold border ${
+                    ui.lbTab === t.k
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]'
+                      : 'bg-[var(--background)] border-[var(--border)] text-[var(--muted-foreground)]'
+                  }">${t.lbl}</button>`
+              )
+              .join('')}
+          </div>
+
+          <div class="flex gap-1.5">
+            <button id="btn-friends-share" class="px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--secondary)]">📤 分享戰績</button>
+            <button id="btn-friends-import" class="px-3 py-1.5 rounded-full text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">📥 新增好友</button>
+          </div>
+        </div>
+
+        ${
+          records.length === 0
+            ? `<div class="p-8 rounded-xl text-center bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="text-sm font-bold">目前尚無好友積分紀錄</div>
+                <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                  完成年度結算（或破產清算）後會自動登錄你的積分；<br/>亦可點右上「📥 新增好友」貼上好友的戰績碼一起比積分！
+                </div>
+              </div>`
+            : `<div class="space-y-2">
+                ${records
+                  .map((r, idx) => {
+                    const isMe = Boolean(r.isSelf || (curEmail && r.email === curEmail));
+                    const isBankrupt = r.status === 'bankrupt';
+                    const rankBadge = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                    return `
+                    <div class="p-3 rounded-xl bg-[var(--background)] border ${isMe ? 'border-[var(--primary)]' : 'border-[var(--border)]'} flex items-center justify-between gap-2.5 text-xs">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="w-7 text-center font-black text-sm shrink-0">${rankBadge}</span>
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-extrabold truncate">${r.name}</span>
+                            ${isMe ? '<span class="px-1.5 py-0.2 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-bold">我</span>' : ''}
+                            <span class="px-1.5 py-0.2 rounded-full font-semibold ${isBankrupt ? 'tw-down-bg' : 'tw-up-bg'}">${isBankrupt ? `💀 第${r.days}日破產` : `🏆 第${r.year}年・${r.grade}`}</span>
+                          </div>
+                          <div class="text-[var(--muted-foreground)] mt-0.5 truncate font-mono">${r.email}・${r.title}</div>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <div class="text-right font-mono tabular-nums">
+                          <div class="font-black text-sm ${isBankrupt ? 'text-[var(--error)]' : ''}">${formatCurrency(r.netAssets)}</div>
+                          <div class="font-semibold ${twColorClass(r.returnPct)}">${formatPct(r.returnPct)}</div>
+                        </div>
+                        <button data-del-id="${r.id}" title="刪除此筆紀錄" class="btn-del-friend w-7 h-7 rounded-full flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--error)]">×</button>
+                      </div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = null;
+      renderModals();
+    });
+    container.querySelectorAll('.btn-friends-tab').forEach((b) => {
+      b.addEventListener('click', () => {
+        ui.lbTab = b.dataset.tab;
+        renderModals();
+      });
+    });
+    $('btn-friends-share').addEventListener('click', () => {
+      ui.activeModal = 'share_code';
+      renderModals();
+    });
+    $('btn-friends-import').addEventListener('click', () => {
+      ui.activeModal = 'import_friend';
+      renderModals();
+    });
+    container.querySelectorAll('.btn-del-friend').forEach((b) => {
+      b.addEventListener('click', () => {
+        const next = loadLeaderboard().filter((x) => x.id !== b.dataset.delId);
+        saveLeaderboard(next);
+        renderModals();
+      });
+    });
+  }
+
+  // 分享我的戰績碼彈窗
+  function renderShareCodeModal(container) {
+    const profile = getCurrentProfile();
+    const email = profile ? profile.email : 'guest@local';
+    const myRecs = loadLeaderboard().filter((r) => r.isSelf || (profile && r.email === profile.email));
+    const bestRec = myRecs[0] || {
+      name: profile ? profile.name : '訪客投資人',
+      email,
+      status: engine.state && engine.state.status === 'bankrupt' ? 'bankrupt' : 'settled',
+      year: engine.state ? engine.state.year : 1,
+      days: engine.state ? engine.state.totalDaysElapsed : 0,
+      netAssets: engine.state ? engine.getNetAssets() : INITIAL_CASH,
+      returnPct: engine.state ? ((engine.getNetAssets() - INITIAL_CASH) / INITIAL_CASH) * 100 : 0,
+      grade: '進行中',
+      title: '即時資產快照',
+    };
+    const code = encodeShareCode(bestRec);
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-3.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-extrabold">📤 分享我的戰績碼給好友</h2>
+          <button id="btn-modal-close" class="px-2.5 py-1 rounded-lg text-xs bg-[var(--secondary)]">關閉</button>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)]">
+          複製下方專屬戰績碼傳給好友，好友在首頁點「新增／匯入好友」貼上即可與你比較最終結算或破產紀錄！
+        </div>
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+          <div class="font-bold">${bestRec.name} (${bestRec.email})</div>
+          <div class="font-mono">資產 ${formatCurrency(bestRec.netAssets)} (${formatPct(bestRec.returnPct)})・${bestRec.status === 'bankrupt' ? '💀 破產' : `🏆 ${bestRec.title}`}</div>
+        </div>
+        <textarea id="share-code-text" readonly rows="3" class="w-full p-2.5 rounded-xl text-xs font-mono bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">${code}</textarea>
+        <button id="btn-copy-code" class="w-full py-2.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">📋 一鍵複製戰績碼</button>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = null;
+      renderModals();
+    });
+    $('btn-copy-code').addEventListener('click', () => {
+      const ta = $('share-code-text');
+      ta.select();
+      try {
+        navigator.clipboard.writeText(ta.value);
+      } catch {
+        document.execCommand('copy');
+      }
+      showToast('✅ 已複製戰績碼，快傳給好友 PK！', 'success');
+    });
+  }
+
+  // 匯入好友戰績碼或手動新增好友 PK 彈窗
+  function renderImportFriendModal(container) {
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-extrabold">📥 新增／匯入好友成績 PK</h2>
+          <button id="btn-modal-close" class="px-2.5 py-1 rounded-lg text-xs bg-[var(--secondary)]">關閉</button>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs font-bold">方式一：貼上好友的戰績分享碼（TWSTK:...）</div>
+          <textarea id="import-code-input" rows="3" placeholder="在此貼上 TWSTK: 開頭的好友戰績碼..." class="w-full p-2.5 rounded-xl text-xs font-mono bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"></textarea>
+          <button id="btn-do-import-code" class="w-full py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">匯入戰績碼至排行榜</button>
+        </div>
+
+        <div class="pt-3 border-t border-[var(--border)] space-y-2">
+          <div class="text-xs font-bold">方式二：手動登錄好友 Gmail 與成績</div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <input id="manual-f-name" type="text" placeholder="好友暱稱" class="px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+            <input id="manual-f-email" type="email" placeholder="friend@gmail.com" class="px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+            <input id="manual-f-net" type="number" placeholder="最終淨資產 (例 1500000)" class="px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+            <select id="manual-f-status" class="px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
+              <option value="settled">🏆 年度結算</option>
+              <option value="bankrupt">💀 破產紀錄</option>
+            </select>
+          </div>
+          <button id="btn-do-manual-friend" class="w-full py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">新增好友至排行榜</button>
+        </div>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = null;
+      renderModals();
+    });
+
+    $('btn-do-import-code').addEventListener('click', () => {
+      const rec = decodeShareCode($('import-code-input').value);
+      if (!rec) {
+        showToast('戰績碼格式無效，請確認以 TWSTK: 開頭並完整複製', 'error');
+        return;
+      }
+      const list = loadLeaderboard();
+      list.unshift(rec);
+      saveLeaderboard(list);
+      ui.activeModal = 'friends';
+      showToast(`✅ 已匯入好友「${rec.name}」的積分！`, 'success');
+      renderAll();
+    });
+
+    $('btn-do-manual-friend').addEventListener('click', () => {
+      const name = ($('manual-f-name').value || '').trim();
+      const email = ($('manual-f-email').value || '').trim();
+      const net = Number($('manual-f-net').value);
+      const status = $('manual-f-status').value;
+      if (!name || !Number.isFinite(net)) {
+        showToast('請輸入好友暱稱與有效淨資產數字', 'error');
+        return;
+      }
+      const retPct = ((net - INITIAL_CASH) / INITIAL_CASH) * 100;
+      const list = loadLeaderboard();
+      list.unshift({
+        id: `man_${Date.now()}`,
+        name,
+        email: email || `${name}@gmail.com`,
+        status,
+        year: 1,
+        days: status === 'bankrupt' ? 80 : 240,
+        netAssets: Math.round(net),
+        returnPct: Number(retPct.toFixed(2)),
+        grade: status === 'bankrupt' ? '💀' : getInvestorRank(retPct, retPct, 0, 10).grade,
+        title: status === 'bankrupt' ? '破產清算' : getInvestorRank(retPct, retPct, 0, 10).title,
+        updatedAt: '手動登錄',
+      });
+      saveLeaderboard(list);
+      ui.activeModal = 'friends';
+      showToast(`✅ 已將好友「${name}」加入積分榜！`, 'success');
+      renderAll();
+    });
+  }
+
+  // ---------------- 獨立個股頁「往右滑動返回」手勢偵測 ----------------
+
+  function bindSwipeBackGesture() {
+    const stockView = $('view-stock');
+    const indicator = $('swipe-back-indicator');
+    if (!stockView) return;
+
+    let startX = 0;
+    let startY = 0;
+    let dragging = false;
+    let currentDx = 0;
+
+    stockView.addEventListener(
+      'touchstart',
+      (e) => {
+        if (ui.screen !== 'game' || ui.gameView !== 'stock' || ui.activeModal) return;
+        const tag = (e.target.tagName || '').toLowerCase();
+        if (tag === 'canvas' || tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (e.touches.length !== 1) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        dragging = true;
+        currentDx = 0;
+      },
+      { passive: true }
+    );
+
+    stockView.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!dragging || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        if (dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+          currentDx = Math.min(160, dx);
+          stockView.style.transform = `translateX(${currentDx * 0.45}px)`;
+          if (indicator) indicator.classList.toggle('hidden', currentDx < 45);
+        } else if (Math.abs(dy) > 20 && currentDx === 0) {
+          dragging = false;
+        }
+      },
+      { passive: true }
+    );
+
+    const finishSwipe = () => {
+      if (!dragging) return;
+      dragging = false;
+      stockView.style.transform = '';
+      if (indicator) indicator.classList.add('hidden');
+      if (currentDx >= 70) {
+        backToMarketPage();
+      }
+      currentDx = 0;
+    };
+
+    stockView.addEventListener('touchend', finishSwipe, { passive: true });
+    stockView.addEventListener('touchcancel', finishSwipe, { passive: true });
+  }
+
+  function renderConfirmResetModal(container) {
+    const info = peekSavedGameSummary();
+    container.innerHTML = `
+      <div class="modal-sheet-enter bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="space-y-1">
+          <h2 class="text-lg font-black">🔄 重製遊戲進度</h2>
+          <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            確定要放棄目前存檔，重新以 <strong>$1,000,000</strong> 展開全新第 1 年嗎？
+          </div>
+        </div>
+        ${
+          info
+            ? `<div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+                <div class="text-[var(--muted-foreground)]">目前保存進度</div>
+                <div class="font-bold">${info.dateLabel}・${info.clock}</div>
+                <div class="font-mono text-[var(--muted-foreground)]">現金 ${formatCurrency(info.cash)}${info.debt > 0 ? ` ｜ 負債 ${formatCurrency(info.debt)}` : ''}</div>
+              </div>`
+            : ''
+        }
+        <div class="flex gap-2 pt-1">
+          <button id="btn-reset-cancel" class="flex-1 py-2.5 rounded-xl text-xs font-semibold bg-[var(--secondary)] text-[var(--foreground)]">取消（保留進度）</button>
+          <button id="btn-reset-confirm" class="flex-1 py-2.5 rounded-xl text-xs font-bold tw-limit-up">確定重製遊戲</button>
+        </div>
+      </div>`;
+
+    $('btn-reset-cancel').addEventListener('click', () => {
+      ui.activeModal = null;
+      renderModals();
+    });
+    $('btn-reset-confirm').addEventListener('click', () => {
+      clearSavedGame();
+      ui.sessionActive = false;
+      ui.activeModal = null;
+      syncLandingResetButton();
+      showToast('已重製遊戲進度，重新以 100 萬展開第 1 年！', 'info');
+      enterGameFromLanding(true);
+    });
+  }
+
+  // ---------------- 全域事件綁定 ----------------
+
+  function bindEvents() {
+    // 初始首頁按鈕：開市（單點繼續遊戲）、旁附返回重製鈕（重製遊戲）、好友積分、右上角三橫線選單
+    $('btn-landing-open-market').addEventListener('click', () => enterGameFromLanding(false));
+    const resetBtn = $('btn-landing-reset');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        if (!hasSavedGame()) return;
+        ui.activeModal = 'confirm_reset';
+        renderModals();
+      });
+    }
+    $('btn-landing-friends').addEventListener('click', () => {
+      ui.lbTab = loadLeaderboardSettings().defaultTab;
+      ui.activeModal = 'friends';
+      renderModals();
+    });
+    $('btn-landing-menu').addEventListener('click', () => {
+      ui.gmailEditing = false;
+      ui.activeModal = 'landing_menu';
+      renderModals();
+    });
+
+    // 主遊戲頂部按鈕
+    $('btn-go-home').addEventListener('click', goToLandingScreen);
+    $('btn-open-paper').addEventListener('click', () => {
+      ui.activeModal = 'paper';
+      renderModals();
+    });
+    $('btn-open-rumors').addEventListener('click', () => {
+      ui.activeModal = 'rumors';
+      renderModals();
+    });
+    $('btn-open-broker').addEventListener('click', () => {
+      ui.activeModal = 'broker';
+      renderModals();
+    });
+    $('btn-open-bank').addEventListener('click', () => {
+      ui.activeModal = 'bank';
+      renderModals();
+    });
+    $('btn-open-police').addEventListener('click', () => {
+      ui.policeSummary = null;
+      ui.activeModal = 'police';
+      renderModals();
+    });
+    $('btn-open-guide').addEventListener('click', () => {
+      ui.activeModal = 'guide';
+      renderModals();
+    });
+
+    // 時鐘與倍速控制
+    const togglePause = () => {
+      ui.paused = !ui.paused;
+      saveGame();
+      renderAll();
+    };
+    $('btn-pause').addEventListener('click', togglePause);
+    $('btn-stock-pause').addEventListener('click', togglePause);
+
+    [1, 3, 10].forEach((spd) => {
+      $(`btn-speed-${spd}`).addEventListener('click', () => {
+        ui.speed = spd;
+        ui.paused = false;
+        renderTopBar();
+      });
+    });
+
+    $('btn-skip-close').addEventListener('click', () => {
+      if (ui.policeWorking) return;
+      if (engine.state.status === 'premarket') engine.startTradingDay();
+      if (engine.state.status === 'trading') {
+        const res = engine.skipToMarketClose();
+        flushEngineTickAlerts();
+        saveGame();
+        if (res && res.bankrupt) {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        } else if (engine.state.status === 'annual_settlement') {
+          recordOutcomeToLeaderboard('settled');
+          ui.activeModal = 'annual';
+        } else {
+          ui.activeModal = 'debrief';
+        }
+        renderAll();
+      } else if (engine.state.status === 'postmarket') {
+        ui.activeModal = 'debrief';
+        renderModals();
+      }
+    });
+
+    // 大盤卡片模式與開盤鈕
+    $('btn-home-taiex-intraday').addEventListener('click', () => {
+      ui.homeTaiexMode = 'intraday';
+      renderHomeTaiexCard();
+    });
+    $('btn-home-taiex-kline').addEventListener('click', () => {
+      ui.homeTaiexMode = 'kline';
+      renderHomeTaiexCard();
+    });
+    $('btn-home-start-day').addEventListener('click', () => {
+      engine.startTradingDay();
+      flushEngineTickAlerts();
+      ui.paused = false;
+      tickAccumSeconds = 0;
+      saveGame();
+      renderAll();
+    });
+
+    // 12 檔分頁與「列表／折線圖」切換鈕
+    ['all', 'holdings', 'log'].forEach((t) => {
+      $(`tab-left-${t}`).addEventListener('click', () => {
+        ui.leftTab = t;
+        renderMarketStocksPanel();
+      });
+    });
+    $('btn-view-list').addEventListener('click', () => {
+      ui.marketViewMode = 'list';
+      renderMarketStocksPanel();
+    });
+    $('btn-view-chart').addEventListener('click', () => {
+      ui.marketViewMode = 'chart';
+      renderMarketStocksPanel();
+    });
+
+    // 獨立個股頁導覽按鈕
+    $('btn-stock-back').addEventListener('click', backToMarketPage);
+    $('btn-stock-broker').addEventListener('click', () => {
+      ui.activeModal = 'broker';
+      renderModals();
+    });
+    $('btn-stock-bank').addEventListener('click', () => {
+      ui.activeModal = 'bank';
+      renderModals();
+    });
+
+    // 個股走勢圖切換與十字查價
+    ['intraday', 'kline'].forEach((t) => {
+      $(`tab-chart-${t}`).addEventListener('click', () => {
+        ui.chartTab = t;
+        ui.hoverIndex = null;
+        renderStockChart();
+      });
+    });
+
+    const chartCanvas = $('main-chart-canvas');
+    const handlePointer = (clientX) => {
+      const rect = chartCanvas.getBoundingClientRect();
+      const padL = 10;
+      const padR = 64;
+      const cw = Math.max(10, rect.width - padL - padR);
+      const frac = clamp((clientX - rect.left - padL) / cw, 0, 1);
+      if (ui.chartTab === 'kline') {
+        const hist = engine.state.stockHistory[ui.selectedStockId];
+        const total = Math.min(55, hist.length + (engine.state.status === 'trading' ? 1 : 0));
+        ui.hoverIndex = Math.min(total - 1, Math.floor(frac * Math.max(12, total)));
+      } else {
+        ui.hoverIndex = Math.min(engine.state.minuteIndex, Math.round(frac * 270));
+      }
+      renderStockChart();
+    };
+    chartCanvas.addEventListener('mousemove', (e) => handlePointer(e.clientX));
+    chartCanvas.addEventListener('mouseleave', () => {
+      ui.hoverIndex = null;
+      renderStockChart();
+    });
+    chartCanvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (e.touches.length === 1) handlePointer(e.touches[0].clientX);
+      },
+      { passive: true }
+    );
+
+    // 即時下單 ⇄ 自動條件單 模式切換
+    $('btn-ticket-mode-instant').addEventListener('click', () => {
+      ui.ticketMode = 'instant';
+      renderOrderTicket();
+    });
+    $('btn-ticket-mode-cond').addEventListener('click', () => {
+      ui.ticketMode = 'cond';
+      renderOrderTicket();
+    });
+
+    // 5 模式即時下單機（現股買進／賣出、⚡當沖做多、⚡當沖放空、🔻借券放空）
+    $('btn-side-buy').addEventListener('click', () => {
+      ui.orderSide = 'buy';
+      renderOrderTicket();
+    });
+    $('btn-side-sell').addEventListener('click', () => {
+      ui.orderSide = 'sell';
+      renderOrderTicket();
+    });
+    $('btn-side-day-long').addEventListener('click', () => {
+      ui.orderSide = 'day_long';
+      renderOrderTicket();
+    });
+    $('btn-side-day-short').addEventListener('click', () => {
+      ui.orderSide = 'day_short';
+      renderOrderTicket();
+    });
+    $('btn-side-borrow-short').addEventListener('click', () => {
+      ui.orderSide = 'borrow_short';
+      renderOrderTicket();
+    });
+
+    $('btn-unit-lot').addEventListener('click', () => {
+      ui.orderUnit = 'lot';
+      ui.orderQty = 1;
+      renderOrderTicket();
+    });
+    $('btn-unit-odd').addEventListener('click', () => {
+      ui.orderUnit = 'odd';
+      ui.orderQty = 100;
+      renderOrderTicket();
+    });
+    $('order-qty-input').addEventListener('input', (e) => {
+      ui.orderQty = Math.max(0, Math.floor(Number(e.target.value) || 0));
+      renderOrderTicketPreviewOnly();
+    });
+
+    document.querySelectorAll('.btn-preset-qty').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.preset;
+        const s = engine.state;
+        const stId = ui.selectedStockId;
+        const price = s.prices[stId];
+        const unitSize = ui.orderUnit === 'lot' ? 1000 : 1;
+
+        if (mode === 'half' || mode === 'max') {
+          const factor = mode === 'half' ? 0.5 : 1;
+          let targetShares = 0;
+
+          if (ui.orderSide === 'buy') {
+            const budget = Math.max(0, s.cash * factor - MIN_FEE);
+            targetShares = Math.floor(budget / (price * (1 + FEE_RATE)));
+            while (targetShares > 0 && !engine.calculateBuyPreview(stId, targetShares).valid) targetShares -= 1;
+          } else if (ui.orderSide === 'sell') {
+            const held = s.holdings[stId] ? s.holdings[stId].shares : 0;
+            targetShares = Math.floor(held * factor);
+          } else if (ui.orderSide === 'day_long' || ui.orderSide === 'day_short') {
+            const avail = engine.getShortMarginAvailable() * factor;
+            targetShares = Math.floor(avail / Math.max(1, price));
+          } else {
+            const pool = s.borrowedPool[stId] || 0;
+            const byMargin = Math.floor(engine.getShortMarginAvailable() / Math.max(1, price));
+            targetShares = Math.floor(Math.min(pool, byMargin) * factor);
+          }
+
+          if (ui.orderUnit === 'lot' && targetShares > 0 && targetShares < 1000) {
+            ui.orderUnit = 'odd';
+            ui.orderQty = targetShares;
+          } else {
+            ui.orderQty = Math.max(1, Math.floor(targetShares / unitSize));
+          }
+        } else {
+          ui.orderQty = Number(mode);
+        }
+        renderOrderTicket();
+      });
+    });
+
+    $('btn-submit-order').addEventListener('click', () => {
+      const s = engine.state;
+      if (s.status === 'premarket') {
+        engine.startTradingDay();
+        flushEngineTickAlerts();
+        ui.paused = false;
+        tickAccumSeconds = 0;
+        saveGame();
+        renderAll();
+        return;
+      }
+      if (s.status === 'postmarket') {
+        ui.activeModal = 'debrief';
+        renderModals();
+        return;
+      }
+      if (s.status !== 'trading') return;
+
+      const shares = getOrderSharesCount();
+      let res;
+      if (ui.orderSide === 'buy') res = engine.buyStock(ui.selectedStockId, shares);
+      else if (ui.orderSide === 'sell') res = engine.sellStock(ui.selectedStockId, shares);
+      else if (ui.orderSide === 'day_long') res = engine.dayTradeLongBuy(ui.selectedStockId, shares);
+      else if (ui.orderSide === 'day_short') res = engine.dayTradeShortSell(ui.selectedStockId, shares);
+      else res = engine.borrowShortSell(ui.selectedStockId, shares);
+
+      showToast(res.message, res.ok ? 'success' : 'error');
+      if (engine.state.status === 'bankrupt') {
+        recordOutcomeToLeaderboard('bankrupt');
+        ui.activeModal = 'bankrupt';
+      }
+      saveGame();
+      renderAll();
+    });
+
+    // 自動條件單面板事件綁定
+    $('btn-cond-buy').addEventListener('click', () => {
+      ui.condSide = 'buy';
+      renderConditionalPanel();
+    });
+    $('btn-cond-sell').addEventListener('click', () => {
+      ui.condSide = 'sell';
+      renderConditionalPanel();
+    });
+    $('btn-cond-lte').addEventListener('click', () => {
+      ui.condCondition = 'lte';
+      renderConditionalPanel();
+    });
+    $('btn-cond-gte').addEventListener('click', () => {
+      ui.condCondition = 'gte';
+      renderConditionalPanel();
+    });
+    $('btn-cond-lot').addEventListener('click', () => {
+      ui.condUnit = 'lot';
+      ui.condQty = 1;
+      renderConditionalPanel();
+    });
+    $('btn-cond-odd').addEventListener('click', () => {
+      ui.condUnit = 'odd';
+      ui.condQty = 100;
+      renderConditionalPanel();
+    });
+    $('cond-price-input').addEventListener('input', (e) => {
+      ui.condPrice = e.target.value;
+      const num = Number(ui.condPrice);
+      const cur = engine.state.prices[ui.selectedStockId];
+      if (Number.isFinite(num) && num > 0 && Number.isFinite(cur)) {
+        if (num < cur) ui.condCondition = 'lte';
+        else if (num > cur) ui.condCondition = 'gte';
+      }
+      renderConditionalPanel();
+    });
+    $('cond-qty-input').addEventListener('input', (e) => {
+      ui.condQty = Math.max(0, Math.floor(Number(e.target.value) || 0));
+      renderConditionalPanel();
+    });
+    document.querySelectorAll('.btn-cond-pct').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pct = Number(btn.dataset.pct);
+        const cur = engine.state.prices[ui.selectedStockId];
+        ui.condPrice = String(roundTwseTick(cur * (1 + pct / 100)));
+        ui.condCondition = pct < 0 ? 'lte' : 'gte';
+        renderConditionalPanel();
+      });
+    });
+    document.querySelectorAll('.btn-cond-qty').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.condQty = Number(btn.dataset.cqty);
+        renderConditionalPanel();
+      });
+    });
+    $('btn-submit-cond').addEventListener('click', () => {
+      const targetPrice = Number($('cond-price-input').value || ui.condPrice);
+      const shares = getCondSharesCount();
+      const res = engine.addConditionalOrder(ui.selectedStockId, ui.condSide, ui.condCondition, targetPrice, shares);
+      showToast(res.message, res.ok ? 'success' : 'error');
+      if (res.ok) {
+        saveGame();
+        renderOrderTicket();
+      }
+    });
+
+    // 鍵盤快速鍵（Escape 關閉彈窗或返回大盤）
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (ui.policeWorking) return;
+        if (['confirm_reset', 'landing_menu', 'friends', 'rumors', 'broker', 'bank', 'police', 'share_code', 'import_friend'].includes(ui.activeModal)) {
+          ui.policeSummary = null;
+          ui.gmailEditing = false;
+          ui.activeModal = ui.screen === 'game' && engine.state.status === 'premarket' ? 'paper' : null;
+          renderAll();
+        } else if (ui.activeModal === 'paper' && engine.state.status === 'trading') {
+          ui.activeModal = null;
+          renderModals();
+        } else if (ui.activeModal === 'guide' && engine.state.totalDaysElapsed > 0) {
+          ui.activeModal = null;
+          renderModals();
+        } else if (!ui.activeModal && ui.screen === 'game' && ui.gameView === 'stock') {
+          backToMarketPage();
+        }
+      }
+    });
+
+    // 玩家臨時切出 App、關閉分頁或重新整理時立即自動保存遊戲進度！
+    const persistIfActive = () => {
+      if (ui.sessionActive && engine.state) {
+        saveGame();
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') persistIfActive();
+    });
+    window.addEventListener('pagehide', persistIfActive);
+    window.addEventListener('beforeunload', persistIfActive);
+
+    bindSwipeBackGesture();
+
+    window.addEventListener('resize', () => {
+      if (ui.screen === 'landing' && ui.landingBgAnimator) {
+        ui.landingBgAnimator.draw();
+      } else if (ui.screen === 'game') {
+        if (ui.gameView === 'market') {
+          renderHomeTaiexCard();
+          if (ui.marketViewMode === 'chart') renderMarketStocksPanel();
+        } else {
+          renderStockChart();
+        }
+      }
+    });
+
+    window.addEventListener('themechange', () => {
+      if (ui.screen === 'landing' && ui.landingBgAnimator) {
+        ui.landingBgAnimator.draw();
+      } else if (ui.screen === 'game') {
+        if (ui.gameView === 'market') {
+          renderHomeTaiexCard();
+          if (ui.marketViewMode === 'chart') renderMarketStocksPanel();
+        } else {
+          renderStockChart();
+        }
+      }
+      if (ui.activeModal === 'annual' && engine.state.annualReport) {
+        const eqCanvas = $('annual-equity-canvas');
+        if (eqCanvas) drawAnnualEquityChart(eqCanvas, engine.state.annualReport.equityCurve);
+      }
+    });
+  }
+
+  // ---------------- 啟動：停在初始頁（有進度時於「開市」旁顯示重製鈕，單點「開市」即繼續） ----------------
+
+  engine.createNewGame();
+  ui.sessionActive = false;
+  bindEvents();
+  renderAll();
+  startMainLoop();
+})();

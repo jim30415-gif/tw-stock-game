@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#040d1d" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#040d1d" />
+  <title>少年股神 — 虛擬台灣歷史股票交易遊戲</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* 共享動效曲線 Token（emil-design-eng / animate） */
+    :root {
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    }
+
+    /* mobile-native 平台層基礎調校：消除點擊灰框、雙擊延遲、下拉誤觸與輸入框自動縮放 */
+    html {
+      -webkit-tap-highlight-color: transparent;
+      -webkit-text-size-adjust: 100%;
+      overscroll-behavior: none;
+    }
+    button, a, [role="button"] {
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    @media (pointer: coarse) {
+      input, textarea, select {
+        font-size: 16px;
+      }
+    }
+
+    /* 台股標準「紅漲綠跌」語意色（自動適應深色與 html.light 淺色主題，不覆寫系統主題色） */
+    .tw-up { color: #f87171; }
+    .tw-down { color: #4ade80; }
+    .tw-up-bg { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+    .tw-down-bg { background: rgba(74, 222, 128, 0.16); color: #86efac; }
+    .tw-up-soft { background: rgba(248, 113, 113, 0.12); color: #f87171; }
+    .tw-down-soft { background: rgba(74, 222, 128, 0.12); color: #4ade80; }
+    .tw-up-bar { background: rgba(248, 113, 113, 0.22); }
+    .tw-down-bar { background: rgba(74, 222, 128, 0.22); }
+    .tw-limit-up { background: #dc2626; color: #ffffff; }
+    .tw-limit-down { background: #16a34a; color: #ffffff; }
+    .tw-short-accent { background: #d97706; color: #ffffff; }
+    .tw-short-soft { background: rgba(245, 158, 11, 0.14); color: #fbbf24; }
+
+    html.light .tw-up { color: #dc2626; }
+    html.light .tw-down { color: #15803d; }
+    html.light .tw-up-bg { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
+    html.light .tw-down-bg { background: rgba(21, 128, 61, 0.12); color: #15803d; }
+    html.light .tw-up-soft { background: rgba(220, 38, 38, 0.10); color: #dc2626; }
+    html.light .tw-down-soft { background: rgba(21, 128, 61, 0.10); color: #15803d; }
+    html.light .tw-up-bar { background: rgba(220, 38, 38, 0.15); }
+    html.light .tw-down-bar { background: rgba(21, 128, 61, 0.15); }
+    html.light .tw-short-soft { background: rgba(217, 119, 6, 0.12); color: #b45309; }
+
+    * { box-sizing: border-box; }
+    body {
+      font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+      overflow-x: hidden;
+    }
+    .thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+
+    /* 獨立個股頁滑入動畫與彈窗細緻進場 */
+    .stock-page-enter {
+      animation: slideInRight 220ms var(--ease-out);
+    }
+    @keyframes slideInRight {
+      from { transform: translateX(24px); opacity: 0.72; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+    .modal-sheet-enter {
+      overscroll-behavior: contain;
+      animation: modalPopIn 220ms var(--ease-out) both;
+    }
+    @keyframes modalPopIn {
+      from { transform: scale(0.96); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+
+    /* ======================================================================
+       深藍精英質感主頁《少年股神》
+       排版順序：最上面大斜體標題「少年股神」→ 中間雕塑膠囊「開市」→ 下面霧面膠囊「好友」
+       ====================================================================== */
+    .landing-navy-stage {
+      min-height: 100vh;
+      min-height: 100svh;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: radial-gradient(ellipse at 50% 34%, #0e2852 0%, #071630 52%, #020814 100%);
+      color: #f4f8ff;
+    }
+    .landing-bg-blur {
+      filter: blur(2.6px);
+      transform: scale(1.06);
+      transform-origin: center center;
+    }
+    /* 極細電影膠片肌理層，消除深藍漸層色帶並賦予高階金屬霧面觸感 */
+    .landing-grain {
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+      opacity: 0.032;
+      mix-blend-mode: overlay;
+    }
+
+    /* 右上角圓形霧面深藍 ☰ 選單鍵（44px 原生觸控尺寸 + Safe Area） */
+    .landing-menu-btn {
+      top: calc(1.15rem + env(safe-area-inset-top, 0px));
+      right: calc(1.15rem + env(safe-area-inset-right, 0px));
+      width: 44px;
+      height: 44px;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #eaf2fd;
+      box-shadow: 0 10px 26px rgba(1, 7, 20, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(18px) saturate(155%);
+      -webkit-backdrop-filter: blur(18px) saturate(155%);
+      transition: transform 110ms var(--ease-out), background-color 180ms ease, border-color 180ms ease;
+    }
+    .landing-menu-btn:active {
+      transform: scale(0.95);
+    }
+
+    /* 標題「少年股神」：超大典雅斜體明體、精細光學字距與上下交錯律動（單層精準 -11° 斜切，杜絕雙重傾斜互撞） */
+    .landing-hero-title {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(0.45rem, 2.5vw, 1.25rem);
+      font-family: "Noto Serif TC", "Noto Serif CJK TC", "Songti TC", "Source Han Serif TC", "PMingLiU", Georgia, serif;
+      font-size: clamp(3.9rem, 16vw, 7.25rem);
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0;
+      font-optical-sizing: auto;
+      padding: 0.26em 0.18em;
+    }
+    .landing-title-glyph {
+      display: inline-block;
+      font-style: normal;
+      color: #f7faff;
+      text-shadow:
+        0 18px 42px rgba(1, 6, 18, 0.84),
+        0 3px 10px rgba(1, 6, 18, 0.62);
+    }
+    .landing-title-glyph--up {
+      transform: translateY(-0.14em) skewX(-11deg);
+    }
+    .landing-title-glyph--down {
+      transform: translateY(0.12em) skewX(-11deg);
+    }
+    /* 與斜體呼應的極細香檳光軌 */
+    .landing-accent-rule {
+      width: clamp(7.5rem, 34vw, 13.5rem);
+      height: 1px;
+      transform: skewX(-11deg);
+      background: linear-gradient(90deg, transparent 0%, rgba(226, 206, 166, 0.76) 50%, transparent 100%);
+    }
+
+    /* 中間「開市」：打破長方形框架，採用雙層晶透光環＋象牙白金雕塑膠囊（文字絕對置中對齊主軸，純實心正黑體手機零破圖） */
+    .open-market-halo {
+      position: relative;
+      display: inline-flex;
+      padding: 6px;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 100%);
+      box-shadow:
+        0 24px 56px rgba(1, 7, 20, 0.62),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      transition: transform 110ms var(--ease-out), border-color 200ms ease, box-shadow 200ms ease;
+    }
+    .open-market-halo:active {
+      transform: scale(0.965);
+    }
+    .open-market-pill {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: clamp(228px, 60vw, 274px);
+      height: clamp(58px, 14vw, 66px);
+      padding: 0 3.9rem;
+      border-radius: 9999px;
+      background: linear-gradient(180deg, #ffffff 0%, #eaf0f9 100%);
+      color: #06142d;
+      box-shadow:
+        0 8px 24px rgba(2, 10, 26, 0.34),
+        inset 0 1px 0 #ffffff,
+        inset 0 -1px 0 rgba(12, 32, 66, 0.12);
+      transition: background-color 180ms ease;
+    }
+    .open-market-label {
+      display: inline-block;
+      font-family: "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei", system-ui, sans-serif;
+      font-size: clamp(1.34rem, 4.8vw, 1.58rem);
+      font-weight: 800;
+      letter-spacing: 0.36em;
+      margin-right: -0.36em;
+      line-height: 1;
+      color: #06142d;
+    }
+    .open-market-badge {
+      position: absolute;
+      right: 7px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: clamp(42px, 10.5vw, 48px);
+      height: clamp(42px, 10.5vw, 48px);
+      border-radius: 9999px;
+      background: linear-gradient(145deg, #0e2954 0%, #06132b 100%);
+      color: #f4e6ca;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 4px 12px rgba(4, 14, 34, 0.34);
+    }
+    .open-market-arrow {
+      transition: transform 200ms var(--ease-out);
+    }
+
+    /* 下方「好友」：次級霧面深藍玻璃膠囊（明確視覺層級，非長方形硬框） */
+    .landing-friends-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      min-height: 44px;
+      padding: 0 1.7rem;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #dce7f7;
+      box-shadow:
+        0 10px 28px rgba(1, 7, 20, 0.42),
+        inset 0 1px 0 rgba(255, 255, 255, 0.20);
+      backdrop-filter: blur(16px) saturate(150%);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+      font-size: 0.92rem;
+      font-weight: 600;
+      letter-spacing: 0.26em;
+      transition: transform 110ms var(--ease-out), background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+    }
+    .landing-friends-pill:active {
+      transform: scale(0.965);
+    }
+    .landing-friends-label {
+      margin-right: -0.26em;
+    }
+
+    /* 「開市」旁的圓形重製／返回鈕（僅在有進行中存檔時顯示：點開市繼續、點此重製遊戲） */
+    .landing-reset-btn {
+      width: clamp(56px, 14vw, 66px);
+      height: clamp(56px, 14vw, 66px);
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 100%);
+      color: #e6effb;
+      box-shadow:
+        0 18px 42px rgba(1, 7, 20, 0.52),
+        inset 0 1px 0 rgba(255, 255, 255, 0.24);
+      backdrop-filter: blur(18px) saturate(155%);
+      -webkit-backdrop-filter: blur(18px) saturate(155%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: transform 110ms var(--ease-out), background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+    }
+    .landing-reset-btn.hidden {
+      display: none;
+    }
+    .landing-reset-btn:active {
+      transform: scale(0.95);
+    }
+    .landing-reset-icon {
+      transition: transform 240ms var(--ease-out);
+    }
+
+    /* 僅限滑鼠精準指標裝置套用 Hover，徹底避免手機觸控黏滯 Hover */
+    @media (hover: hover) and (pointer: fine) {
+      .landing-menu-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(226, 206, 166, 0.55);
+      }
+      .open-market-halo:hover {
+        transform: translateY(-2px);
+        border-color: rgba(226, 206, 166, 0.55);
+        box-shadow:
+          0 28px 64px rgba(1, 7, 20, 0.72),
+          0 0 32px rgba(214, 232, 255, 0.14),
+          inset 0 1px 0 rgba(255, 255, 255, 0.36);
+      }
+      .open-market-halo:hover .open-market-arrow {
+        transform: translateX(3px);
+      }
+      .open-market-halo:active {
+        transform: scale(0.965);
+      }
+      .landing-reset-btn:hover {
+        transform: translateY(-2px);
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(226, 206, 166, 0.55);
+        color: #ffffff;
+      }
+      .landing-reset-btn:hover .landing-reset-icon {
+        transform: rotate(-38deg);
+      }
+      .landing-reset-btn:active {
+        transform: scale(0.95);
+      }
+      .landing-friends-pill:hover {
+        background: rgba(255, 255, 255, 0.11);
+        border-color: rgba(226, 206, 166, 0.48);
+        color: #ffffff;
+      }
+    }
+
+    /* 首次進場視覺編排（choreograph：非均勻遞減間隔、不阻擋點擊、禁止 scale(0)） */
+    .choreo-lead {
+      animation: landingLeadIn 520ms var(--ease-out) 0ms both;
+    }
+    .choreo-primary {
+      animation: landingSupportIn 440ms var(--ease-out) 70ms both;
+    }
+    .choreo-secondary {
+      animation: landingSupportIn 380ms var(--ease-out) 120ms both;
+    }
+    .choreo-fade {
+      animation: landingFadeOnly 360ms ease 0ms both;
+    }
+    @keyframes landingLeadIn {
+      from { opacity: 0; transform: translateY(14px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes landingSupportIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes landingFadeOnly {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    /* 減低動態與減低透明度無障礙支援（apple-design / animate） */
+    @media (prefers-reduced-motion: reduce) {
+      .choreo-lead,
+      .choreo-primary,
+      .choreo-secondary,
+      .choreo-fade,
+      .stock-page-enter,
+      .modal-sheet-enter {
+        animation: landingFadeOnly 200ms ease both;
+      }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .landing-menu-btn,
+      .open-market-halo,
+      .landing-reset-btn,
+      .landing-friends-pill {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: #0d2042;
+      }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+
+  <!-- ====================================================================== -->
+  <!-- 深藍精英質感主頁《少年股神》：45° 立體分時走勢 ⇄ 證交所即時數字牆（模糊交替） -->
+  <!-- 排版順序：最上面大斜體標題「少年股神」→ 中間雕塑膠囊「開市」(旁附重製鈕) → 下面霧面膠囊「好友」 -->
+  <!-- ====================================================================== -->
+  <div id="screen-landing" class="landing-navy-stage relative w-full flex flex-col items-center justify-center overflow-hidden px-5 select-none">
+    <!-- 模糊化雙場景背景 Canvas（側轉 45° 分時走勢圖 ⇄ 證交所數字牆每隔數秒平滑交替） -->
+    <canvas id="landing-bg-canvas" class="landing-bg-blur absolute inset-0 w-full h-full block pointer-events-none"></canvas>
+
+    <!-- 細緻深藍景深暗角與微膠片肌理層 -->
+    <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(ellipse at 50% 44%, rgba(8, 24, 52, 0.14) 0%, rgba(2, 8, 20, 0.64) 100%);"></div>
+    <div class="landing-grain absolute inset-0 pointer-events-none"></div>
+
+    <!-- 右上角圓形三橫線選單按鈕（點開設置榜單與 Gmail 綁定） -->
+    <button id="btn-landing-menu" aria-label="開啟榜單與帳號選單" title="榜單設定與帳號選單" class="landing-menu-btn choreo-fade absolute z-20 flex items-center justify-center cursor-pointer">
+      <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+        <line x1="1.5" y1="2" x2="16.5" y2="2" />
+        <line x1="1.5" y1="7" x2="16.5" y2="7" />
+        <line x1="5.5" y1="12" x2="16.5" y2="12" />
+      </svg>
+    </button>
+
+    <!-- 中央極簡精英主視覺（光學置中微上移，嚴格維持：標題 → 開市 → 好友） -->
+    <main class="relative z-10 flex flex-col items-center justify-center w-full max-w-2xl -mt-3 sm:-mt-5 py-10">
+      <!-- 1. 最上面：大尺幅斜體交錯標題「少年股神」 -->
+      <header class="choreo-lead flex flex-col items-center gap-4 sm:gap-5 mb-12 sm:mb-14">
+        <h1 class="landing-hero-title" aria-label="少年股神">
+          <span class="landing-title-glyph landing-title-glyph--up">少</span>
+          <span class="landing-title-glyph landing-title-glyph--down">年</span>
+          <span class="landing-title-glyph landing-title-glyph--up">股</span>
+          <span class="landing-title-glyph landing-title-glyph--down">神</span>
+        </h1>
+        <div class="landing-accent-rule choreo-fade" aria-hidden="true"></div>
+      </header>
+
+      <!-- 2. 中間：晶透白金雕塑膠囊「開市」（單點繼續遊戲）＋ 有進度時旁附「返回／重製鈕」 -->
+      <div id="landing-cta-row" class="choreo-primary flex items-center justify-center gap-3 sm:gap-4">
+        <button id="btn-landing-open-market" aria-label="開市" class="open-market-halo cursor-pointer">
+          <span class="open-market-pill">
+            <span class="open-market-label">開市</span>
+            <span class="open-market-badge" aria-hidden="true">
+              <svg class="open-market-arrow" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="3.5" y1="9" x2="14" y2="9" />
+                <polyline points="9.5 4.5 14 9 9.5 13.5" />
+              </svg>
+            </span>
+          </span>
+        </button>
+
+        <button id="btn-landing-reset" aria-label="重製遊戲進度" title="重製遊戲（從頭開始）" class="landing-reset-btn hidden cursor-pointer">
+          <svg class="landing-reset-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 3. 下面：低調霧面玻璃膠囊「好友」 -->
+      <button id="btn-landing-friends" aria-label="查看好友積分榜" class="landing-friends-pill choreo-secondary mt-6 sm:mt-7 cursor-pointer">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.5" cy="6.5" r="3" />
+          <path d="M2.5 16.5c0-2.6 2.2-4.5 5-4.5s5 1.9 5 4.5" />
+          <circle cx="14.2" cy="7.5" r="2.2" />
+          <path d="M13.8 12.2c2.1.3 3.7 1.9 3.7 4.3" />
+        </svg>
+        <span class="landing-friends-label">好友</span>
+      </button>
+    </main>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- 主遊戲容器：包含「大盤與12檔主頁」＆「獨立個股交易頁（支援往右滑返回）」 -->
+  <!-- ====================================================================== -->
+  <div id="screen-game" class="hidden max-w-[1280px] mx-auto px-2.5 sm:px-4 py-3 min-w-0">
+
+    <!-- 視圖一：大盤 ＋ 12 支上市股票總覽主畫面 -->
+    <div id="view-market" class="space-y-3">
+      <!-- 頂部狀態與功能列 -->
+      <header class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <button id="btn-go-home" class="px-2 py-1 rounded-lg bg-[var(--secondary)] text-xs font-bold hover:opacity-85" title="返回初始首頁與好友排行榜">🏠 首頁</button>
+            <span id="top-date" class="px-2.5 py-0.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs font-semibold tabular-nums">第 1 年 Q1・第 1 月・第 1/20 日</span>
+          </div>
+          <div id="top-account-pill" class="text-xs text-[var(--muted-foreground)] truncate max-w-[220px]"></div>
+        </div>
+
+        <!-- 時鐘控制 ＋ NPC 功能入口 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--card-border)]">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span id="top-status-pill" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)]">盤前準備</span>
+            <span id="top-clock" class="font-mono font-bold text-sm tabular-nums px-1">08:30</span>
+            <span id="top-countdown" class="font-mono text-xs text-[var(--muted-foreground)] tabular-nums mr-1">05:00</span>
+            <div class="flex items-center gap-1">
+              <button id="btn-pause" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">⏸</button>
+              <button id="btn-speed-1" class="px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
+              <button id="btn-speed-3" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">3x</button>
+              <button id="btn-speed-10" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">10x</button>
+              <button id="btn-skip-close" class="px-2 py-1 rounded-md text-xs font-semibold bg-[var(--secondary)]">⏩收盤</button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btn-open-paper" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--secondary)] hover:opacity-85">📰 早報</button>
+            <button id="btn-open-rumors" class="relative px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--secondary)] hover:opacity-85">
+              🤫 小道消息
+              <span id="rumor-badge" class="hidden absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full tw-limit-up text-xs font-bold flex items-center justify-center">0</span>
+            </button>
+            <button id="btn-open-broker" class="relative px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--secondary)] hover:opacity-85">
+              📊 NPC券商
+              <span id="broker-active-dot" class="hidden absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+            </button>
+            <button id="btn-open-bank" class="relative px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--secondary)] hover:opacity-85">
+              🏦 銀行借貸
+              <span id="bank-debt-dot" class="hidden absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+            </button>
+            <button id="btn-open-police" class="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">👮 當警察</button>
+            <button id="btn-open-guide" class="px-2 py-1.5 rounded-xl text-xs font-medium bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]" title="查看遊戲說明">❓</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 破產危機警示條 -->
+      <div id="danger-banner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/50 text-xs font-bold text-amber-500"></div>
+
+      <!-- 資產總覽 4 格條 -->
+      <section class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">總淨資產 (歸零破產)</div>
+          <div id="stat-net" class="text-base sm:text-lg font-black font-mono tabular-nums mt-0.5">$1,000,000</div>
+          <div id="stat-net-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">累計 0.00%</div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">可用現金</div>
+          <div id="stat-cash" class="text-base sm:text-lg font-extrabold font-mono tabular-nums mt-0.5">$1,000,000</div>
+          <div id="stat-cash-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">可隨時下單或還款</div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">多頭市值 / 空單損益</div>
+          <div id="stat-holdings" class="text-base sm:text-lg font-extrabold font-mono tabular-nums mt-0.5">$0</div>
+          <div id="stat-holdings-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">目前空手觀望</div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">銀行負債 / 券商借券</div>
+          <div id="stat-debt" class="text-base sm:text-lg font-extrabold font-mono tabular-nums mt-0.5">$0</div>
+          <div id="stat-debt-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">季利率 3%・無上限</div>
+        </div>
+      </section>
+
+      <!-- 大盤加權指數即時卡片 -->
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-baseline gap-2.5 flex-wrap">
+            <span class="text-sm font-extrabold">🇹🇼 台灣加權指數 (TAIEX)</span>
+            <span id="home-taiex-value" class="text-lg sm:text-xl font-black font-mono tabular-nums">14,800.0</span>
+            <span id="home-taiex-change" class="text-xs font-mono font-bold tabular-nums">0.00%</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-home-taiex-intraday" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">當日走勢</button>
+            <button id="btn-home-taiex-kline" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">歷史日K</button>
+            <button id="btn-home-start-day" class="hidden px-3 py-1 rounded-lg text-xs font-bold tw-limit-up">🚀 09:00 開盤</button>
+          </div>
+        </div>
+        <div class="w-full h-[145px] sm:h-[175px]">
+          <canvas id="taiex-home-canvas" class="w-full h-full block"></canvas>
+        </div>
+      </section>
+
+      <!-- 12 支上市股票區（支援「列表模式」⇄「折線圖卡片模式」切換！） -->
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl overflow-hidden">
+        <div class="px-3 py-2.5 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <button id="tab-left-all" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">全部上市 (12)</button>
+            <button id="tab-left-holdings" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">我的倉位 (0)</button>
+            <button id="tab-left-log" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">成交紀錄</button>
+          </div>
+
+          <!-- 觀看模式切換按鈕：列表 vs 折線圖！ -->
+          <div class="flex items-center gap-1 bg-[var(--background)] border border-[var(--border)] rounded-xl p-1">
+            <button id="btn-view-list" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition">📋 列表</button>
+            <button id="btn-view-chart" class="px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">📈 折線圖</button>
+          </div>
+        </div>
+
+        <div class="px-3 py-1.5 text-xs text-[var(--muted-foreground)] border-b border-[var(--card-border)] flex items-center justify-between">
+          <span>點擊任一個股進入獨立交易頁面（支援現股買賣、當沖做多／放空、借券放空與自動條件單）</span>
+          <span id="view-mode-hint" class="hidden sm:inline">目前：清單報價</span>
+        </div>
+
+        <div id="market-stocks-container" class="p-0"></div>
+      </section>
+    </div>
+
+    <!-- ==================================================================== -->
+    <!-- 視圖二：獨立個股交易頁面（往右滑手勢或點返回鍵回到大盤與 12 支股票） -->
+    <!-- ==================================================================== -->
+    <div id="view-stock" class="hidden space-y-3 relative select-none sm:select-auto">
+      <!-- 往右滑動返回視覺提示 -->
+      <div id="swipe-back-indicator" class="hidden fixed left-3 top-1/2 -translate-y-1/2 z-30 px-3 py-2 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold shadow-lg pointer-events-none">
+        ← 放開返回大盤
+      </div>
+
+      <!-- 獨立頁頂部返回與盤中時間列 -->
+      <div class="sticky top-0 z-20 bg-[var(--card)]/95 backdrop-blur border border-[var(--border)] rounded-2xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <button id="btn-stock-back" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 flex items-center gap-1">
+            <span>←</span>
+            <span>返回大盤與 12 檔</span>
+          </button>
+          <span class="text-xs text-[var(--muted-foreground)] hidden sm:inline">（亦可往右滑動返回）</span>
+        </div>
+
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span id="stock-top-clock" class="font-mono font-bold text-xs px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums">09:00・05:00</span>
+          <button id="btn-stock-pause" class="px-2 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)]">⏸</button>
+          <button id="btn-stock-broker" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
+          <button id="btn-stock-bank" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+        </div>
+      </div>
+
+      <!-- 個股報價與昨日籌碼資訊卡 -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 sm:p-4 space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 id="detail-name" class="text-xl sm:text-2xl font-black">台晶半導體</h2>
+              <span id="detail-code" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">2338</span>
+              <span id="detail-sector" class="text-xs px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">半導體</span>
+            </div>
+            <div class="flex items-baseline gap-3 mt-1.5 flex-wrap">
+              <span id="detail-price" class="text-3xl font-bold font-mono tabular-nums">598</span>
+              <span id="detail-change" class="text-xs">0.00%</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-x-4 gap-y-1.5 text-xs bg-[var(--background)] border border-[var(--border)] rounded-xl px-3 py-2">
+            <div><span class="text-[var(--muted-foreground)]">開盤</span> <strong id="detail-open" class="font-mono tabular-nums ml-1">--</strong></div>
+            <div><span class="text-[var(--muted-foreground)]">最高</span> <strong id="detail-high" class="font-mono tabular-nums ml-1">--</strong></div>
+            <div><span class="text-[var(--muted-foreground)]">最低</span> <strong id="detail-low" class="font-mono tabular-nums ml-1">--</strong></div>
+            <div><span class="text-[var(--muted-foreground)]">昨收</span> <strong id="detail-prev" class="font-mono tabular-nums ml-1">--</strong></div>
+            <div><span class="text-[var(--muted-foreground)]">成交</span> <strong id="detail-vol" class="font-mono tabular-nums ml-1">0 張</strong></div>
+            <div><span class="text-[var(--muted-foreground)]">漲跌停</span> <strong id="detail-limits" class="font-mono tabular-nums ml-1">--</strong></div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2.5 border-t border-[var(--card-border)] text-xs">
+          <span class="font-bold text-[var(--muted-foreground)]">昨日盤後籌碼：</span>
+          <span>外資 <span id="chip-foreign">--</span></span>
+          <span>投信 <span id="chip-trust">--</span></span>
+          <span>自營商 <span id="chip-dealer">--</span></span>
+          <span>融資增減 <span id="chip-margin">--</span></span>
+          <span>隔日沖熱度 <span id="chip-overnight">--</span></span>
+        </div>
+      </div>
+
+      <!-- 個股互動走勢圖 -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <button id="tab-chart-intraday" class="px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">當日分時走勢</button>
+            <button id="tab-chart-kline" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">歷史日 K 線</button>
+          </div>
+          <span class="text-xs text-[var(--muted-foreground)]">可用滑鼠／點觸查價</span>
+        </div>
+        <div class="w-full h-[230px] sm:h-[280px] relative">
+          <canvas id="main-chart-canvas" class="w-full h-full block cursor-crosshair"></canvas>
+        </div>
+      </div>
+
+      <!-- 本股倉位狀態（多頭持股＋當沖多單＋當沖空單＋借券留倉空單，附一鍵平倉與借貸強平線！） -->
+      <div id="stock-positions-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+
+      <!-- 下排：下單機（即時下單：現股買賣／當沖做多／當沖放空／借券放空 ＋ 自動條件單）＋ 五檔與盤中快訊 -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        <!-- 下單交易面板 -->
+        <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
+          <!-- 即時下單 ⇄ 自動條件單 分頁切換 -->
+          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <button id="btn-ticket-mode-instant" class="py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition">⚡ 即時下單</button>
+            <button id="btn-ticket-mode-cond" class="py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] transition">🎯 條件單 (0)</button>
+          </div>
+
+          <!-- 模式 A：即時下單面板 -->
+          <div id="ticket-panel-instant" class="space-y-3">
+            <div class="space-y-1.5">
+              <div class="grid grid-cols-2 gap-1.5">
+                <button id="btn-side-buy" class="py-2 rounded-lg text-xs font-bold tw-limit-up">買進 (現股做多)</button>
+                <button id="btn-side-sell" class="py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)]">賣出 (現股平多)</button>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button id="btn-side-day-long" class="py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)]">⚡ 當沖做多</button>
+                <button id="btn-side-day-short" class="py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)]">⚡ 當沖放空</button>
+                <button id="btn-side-borrow-short" class="py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🔻 借券放空</button>
+              </div>
+            </div>
+
+            <div id="order-mode-banner" class="text-xs px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between gap-2 flex-wrap"></div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5">
+                  <button id="btn-unit-lot" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
+                  <button id="btn-unit-odd" class="px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
+                </div>
+                <div class="flex items-center gap-1 flex-wrap">
+                  <button data-preset="1" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">1</button>
+                  <button data-preset="2" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">2</button>
+                  <button data-preset="5" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">5</button>
+                  <button data-preset="half" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">半倉</button>
+                  <button data-preset="max" class="btn-preset-qty px-2 py-1 rounded text-xs font-bold bg-[var(--secondary)] hover:opacity-80">全倉</button>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input id="order-qty-input" type="number" inputmode="numeric" min="1" step="1" value="1" class="flex-1 px-3 py-2 rounded-xl text-sm font-mono font-bold tabular-nums bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+                <span id="order-unit-suffix" class="text-xs font-semibold text-[var(--muted-foreground)] shrink-0">張 (×1,000股)</span>
+              </div>
+            </div>
+
+            <div id="order-preview-box" class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]"></div>
+
+            <button id="btn-submit-order" class="w-full py-3 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition">
+              下單
+            </button>
+          </div>
+
+          <!-- 模式 B：自動條件單面板（設定價格自動買入／賣出） -->
+          <div id="ticket-panel-cond" class="hidden space-y-3">
+            <div class="grid grid-cols-2 gap-1.5">
+              <button id="btn-cond-buy" class="py-2 rounded-lg text-xs font-bold tw-limit-up">🎯 到價自動買入</button>
+              <button id="btn-cond-sell" class="py-2 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🎯 到價自動賣出</button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-1.5">
+              <button id="btn-cond-lte" class="py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">≤ 跌至此價觸發（低接／停損）</button>
+              <button id="btn-cond-gte" class="py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">≥ 漲至此價觸發（突破／停利）</button>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap text-xs">
+                <span class="font-semibold text-[var(--muted-foreground)]">觸發價格（元）</span>
+                <div class="flex items-center gap-1">
+                  <button data-pct="-5" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">-5%</button>
+                  <button data-pct="-3" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">-3%</button>
+                  <button data-pct="3" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">+3%</button>
+                  <button data-pct="5" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">+5%</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="cond-price-input" type="number" inputmode="decimal" min="1" step="0.5" placeholder="輸入觸發價格" class="flex-1 px-3 py-2 rounded-xl text-sm font-mono font-bold tabular-nums bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+                <span id="cond-cur-price-hint" class="text-xs font-mono text-[var(--muted-foreground)] shrink-0">現價 --</span>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5">
+                  <button id="btn-cond-lot" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
+                  <button id="btn-cond-odd" class="px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button data-cqty="1" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">1</button>
+                  <button data-cqty="2" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">2</button>
+                  <button data-cqty="5" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">5</button>
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="cond-qty-input" type="number" inputmode="numeric" min="1" step="1" value="1" class="flex-1 px-3 py-2 rounded-xl text-sm font-mono font-bold tabular-nums bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
+                <span id="cond-unit-suffix" class="text-xs font-semibold text-[var(--muted-foreground)] shrink-0">張 (×1,000股)</span>
+              </div>
+            </div>
+
+            <button id="btn-submit-cond" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">
+              🎯 設定自動條件單
+            </button>
+
+            <div class="pt-2 border-t border-[var(--card-border)] space-y-1.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-[var(--muted-foreground)]">本股監控中條件單（跨日有效至成交或取消）</span>
+                <span id="cond-all-count" class="text-[var(--muted-foreground)]"></span>
+              </div>
+              <div id="stock-cond-orders-list" class="space-y-1.5 max-h-[175px] overflow-y-auto thin-scroll"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 五檔與快訊 -->
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 flex flex-col gap-3">
+          <div>
+            <div class="flex items-center justify-between text-xs font-bold mb-1.5">
+              <span>模擬五檔報價</span>
+              <span class="text-[var(--muted-foreground)] font-normal">買量 / 買價 ｜ 賣價 / 賣量</span>
+            </div>
+            <div id="orderbook-rows" class="divide-y divide-[var(--card-border)]/50"></div>
+          </div>
+
+          <div class="pt-2.5 border-t border-[var(--card-border)] flex-1">
+            <div class="text-xs font-bold mb-1">⚡ 盤中即時快訊</div>
+            <div id="flash-ticker" class="max-h-[135px] overflow-y-auto thin-scroll"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗容器 -->
+  <div id="modal-backdrop" class="hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+    <div id="modal-container" class="w-full flex justify-center"></div>
+  </div>
+
+  <!-- 輕量浮動提示 -->
+  <div id="toast" style="opacity:0; pointer-events:none;" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50"></div>
+
+  <!-- INLINE_SCRIPTS_PLACEHOLDER -->
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "name": "tw-stock-game",
+  "version": "1.0.0",
+  "private": true,
+  "description": "少年股神 — 虛擬台灣歷史股票交易模擬網頁遊戲",
+  "scripts": {
+    "build:css": "tailwindcss -i ./tailwind.input.css -o ./tailwind.min.css --minify",
+    "build": "npm run build:css && node build.mjs",
+    "test": "node test_engine.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
+}

@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @source "./template.html";
 @source "./app.js";
 @source "./visuals.js";

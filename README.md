@@ -18,10 +18,18 @@
 - **雙觀看模式 & 獨立個股頁**：支援列表與折線圖總覽切換；點擊個股進入獨立交易頁面，手機支援右滑返回。
 - **自動存檔 & 好友榜單**：中離自動保留盤中進度，主畫面「開市」可無縫續玩，旁附返回重製鍵；支援 Gmail 帳號綁定與好友績效排行。
 
+## 部署至 Vercel
+
+專案已內建 `vercel.json`（自動執行 `npm run build` 並僅發佈 `dist/` 靜態產物）：
+
+1. 前往 https://vercel.com/new 並以 GitHub 帳號登入。
+2. 選擇 `jim30415-gif/tw-stock-game`，點擊 **Import**。
+3. 不需手動更改任何設定，直接點擊 **Deploy** 即可完成上線，後續每次推送至 `main` 都會自動重新部署。
+
 ## 本地開發與建置
 
 ```bash
 npm install
-npm run build   # 編譯 Tailwind CSS v4 並輸出獨立單檔 index.html
+npm run build   # 編譯 Tailwind CSS v4 並輸出 dist/index.html 與 index.html
 npm test        # 執行交易引擎自動化測試
 ```

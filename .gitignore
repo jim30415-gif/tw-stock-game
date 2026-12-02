@@ -1,3 +1,5 @@
 node_modules/
+dist/
+.vercel
 _bundle_check.js
 .DS_Store

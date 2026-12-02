@@ -36,11 +36,14 @@ try {
   if (fs.existsSync(checkFile)) fs.unlinkSync(checkFile);
 }
 
+const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+const siteUrl = process.env.SITE_URL || (vercelHost ? `https://${vercelHost}/` : '');
+const ogUrlTag = siteUrl ? `\n  <meta property="og:url" content="${siteUrl}" />` : '';
+
 const STANDALONE_META_AND_STYLES = `  <meta name="description" content="《少年股神》— 虛擬台灣歷史股票交易模擬網頁遊戲。12 檔產業股票、財經早報、當沖做多放空、條件單、券商借券與銀行融資，挑戰你的台股操盤實力！" />
   <meta property="og:title" content="少年股神 — 虛擬台灣歷史股票交易遊戲" />
   <meta property="og:description" content="12 檔產業代表股 × 隨機真實歷史台股季度走勢 × 當沖、借券、條件單與銀行借貸，打造你的少年股神傳奇。" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://jim30415-gif.github.io/tw-stock-game/" />
+  <meta property="og:type" content="website" />${ogUrlTag}
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -103,6 +106,10 @@ const finalHtml = tpl
     () => `<script>\n${safeJs}\n</script>`
   );
 
+// 同時輸出 dist/index.html（供 Vercel 乾淨發佈，不暴露原始碼）與根目錄 index.html
+const distDir = path.join(dir, 'dist');
+fs.mkdirSync(distDir, { recursive: true });
+fs.writeFileSync(path.join(distDir, 'index.html'), finalHtml, 'utf8');
 fs.writeFileSync(path.join(dir, 'index.html'), finalHtml, 'utf8');
-console.log(`Built standalone index.html (${finalHtml.length} bytes)`);
+console.log(`Built standalone index.html & dist/index.html (${finalHtml.length} bytes)`);
 

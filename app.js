@@ -111,25 +111,179 @@
     else safeRemoveLS(LS_ACTIVE_GMAIL);
   }
 
+  const LS_SAVE_TS_PREFIX = 'tw_blind_stock_save_ts_v2_';
+  const LS_LB_SETTINGS = 'tw_blind_stock_lb_settings_v2';
+  const LS_LB_SETTINGS_TS = 'tw_blind_stock_lb_settings_ts_v2';
+
   function getCurrentProfile() {
     const email = getActiveEmail();
     if (!email) return null;
     const profiles = loadProfiles();
-    return profiles[email] || { email, name: email.split('@')[0], seenGuide: false };
+    return profiles[email] || { email, name: email.split('@')[0], seenGuide: false, authType: 'local' };
+  }
+
+  function getSaveKeyForEmail(email, mode = 'normal') {
+    const base = email ? String(email).trim().toLowerCase() : 'guest';
+    return mode === 'leek' ? `${LS_SAVE_PREFIX}${base}_leek` : `${LS_SAVE_PREFIX}${base}`;
+  }
+
+  function getSaveTsKeyForEmail(email, mode = 'normal') {
+    const base = email ? String(email).trim().toLowerCase() : 'guest';
+    return mode === 'leek' ? `${LS_SAVE_TS_PREFIX}${base}_leek` : `${LS_SAVE_TS_PREFIX}${base}`;
   }
 
   function getSaveKeyForCurrentUser(modeOverride) {
     const email = getActiveEmail();
-    const base = email ? email.toLowerCase() : 'guest';
     const mode = modeOverride || (typeof ui !== 'undefined' && ui.selectedMode ? ui.selectedMode : 'normal');
-    return mode === 'leek' ? `${LS_SAVE_PREFIX}${base}_leek` : `${LS_SAVE_PREFIX}${base}`;
+    return getSaveKeyForEmail(email, mode);
   }
+
+  function readSaveSlotForEmail(email, mode = 'normal') {
+    const data = safeGetLS(getSaveKeyForEmail(email, mode));
+    const tsRaw = safeGetLS(getSaveTsKeyForEmail(email, mode));
+    const updatedAt = Number(tsRaw) || (data ? 1 : 0);
+    return {
+      updatedAt,
+      data: data || null,
+    };
+  }
+
+  function writeSaveSlotForEmail(email, mode, data, updatedAt = Date.now()) {
+    const key = getSaveKeyForEmail(email, mode);
+    const tsKey = getSaveTsKeyForEmail(email, mode);
+    if (data && typeof data === 'string') {
+      safeSetLS(key, data);
+    } else {
+      safeRemoveLS(key);
+    }
+    safeSetLS(tsKey, String(updatedAt || Date.now()));
+  }
+
+  function escapeHtmlAttr(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function formatSyncClock(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch {
+      return '';
+    }
+  }
+
+  const cloudSync = typeof TwCloudSync !== 'undefined'
+    ? TwCloudSync.createCloudSyncController({
+        storage: { get: safeGetLS, set: safeSetLS, remove: safeRemoveLS },
+        onAuthenticated: (userInfo) => {
+          const email = userInfo.email;
+          const profiles = loadProfiles();
+          const existing = profiles[email] || { seenGuide: false };
+          profiles[email] = {
+            ...existing,
+            email,
+            name: existing.customName ? existing.name : (userInfo.name || existing.name || email.split('@')[0]),
+            picture: userInfo.picture || existing.picture || '',
+            authType: 'google',
+            updatedAt: existing.updatedAt || 0,
+          };
+          saveProfiles(profiles);
+          setActiveEmail(email);
+        },
+        getLocalSnapshot: ({ email, name, picture }) => {
+          const targetEmail = (email || getActiveEmail() || '').toLowerCase();
+          const profiles = loadProfiles();
+          const prof = profiles[targetEmail] || {};
+          return {
+            updatedAt: Date.now(),
+            profile: {
+              email: targetEmail,
+              name: prof.name || name || (targetEmail ? targetEmail.split('@')[0] : ''),
+              picture: picture || prof.picture || '',
+              updatedAt: Number(prof.updatedAt) || 0,
+            },
+            saves: {
+              normal: readSaveSlotForEmail(targetEmail, 'normal'),
+              leek: readSaveSlotForEmail(targetEmail, 'leek'),
+            },
+            leaderboard: loadLeaderboard(),
+            leaderboardSettings: loadLeaderboardSettings(),
+            settingsUpdatedAt: Number(safeGetLS(LS_LB_SETTINGS_TS)) || 0,
+          };
+        },
+        applyMergedSnapshot: (merged, winners) => {
+          const targetEmail = (merged.profile && merged.profile.email) || getActiveEmail();
+          if (targetEmail) {
+            const profiles = loadProfiles();
+            const existing = profiles[targetEmail] || { seenGuide: false };
+            const mergedProfTs = Number(merged.profile && merged.profile.updatedAt) || 0;
+            profiles[targetEmail] = {
+              ...existing,
+              email: targetEmail,
+              name: (merged.profile && merged.profile.name) || existing.name || targetEmail.split('@')[0],
+              picture: (merged.profile && merged.profile.picture) || existing.picture || '',
+              authType: 'google',
+              customName: Boolean(mergedProfTs > 0 || existing.customName),
+              updatedAt: mergedProfTs,
+            };
+            saveProfiles(profiles);
+
+            if (merged.saves) {
+              if (merged.saves.normal) {
+                writeSaveSlotForEmail(targetEmail, 'normal', merged.saves.normal.data, merged.saves.normal.updatedAt);
+              }
+              if (merged.saves.leek) {
+                writeSaveSlotForEmail(targetEmail, 'leek', merged.saves.leek.data, merged.saves.leek.updatedAt);
+              }
+            }
+          }
+          if (Array.isArray(merged.leaderboard)) {
+            safeSetLS(LS_LEADERBOARD, JSON.stringify(merged.leaderboard.slice(0, 40)));
+          }
+          if (merged.leaderboardSettings) {
+            safeSetLS(LS_LB_SETTINGS, JSON.stringify(merged.leaderboardSettings));
+            if (merged.settingsUpdatedAt) {
+              safeSetLS(LS_LB_SETTINGS_TS, String(merged.settingsUpdatedAt));
+            }
+          }
+          // 若目前在遊戲中且當前模式由雲端覆寫為較新進度，即時套用至引擎
+          if (typeof ui !== 'undefined') {
+            const activeMode = (engine.state && engine.state.gameMode) || ui.selectedMode || 'normal';
+            if (ui.screen === 'game' && winners && winners[activeMode] === 'cloud' && merged.saves && merged.saves[activeMode] && merged.saves[activeMode].data) {
+              engine.importSaveData(merged.saves[activeMode].data);
+            }
+            if (ui.screen === 'landing') {
+              syncLandingResetButton();
+            }
+          }
+        },
+        onStatusChange: () => {
+          if (typeof ui === 'undefined') return;
+          if (ui.screen === 'game' && ui.gameView === 'market' && engine.state) {
+            renderTopBar();
+          }
+          if (ui.activeModal === 'landing_menu') {
+            const activeEl = document.activeElement;
+            const typingInMenu = activeEl && (activeEl.id === 'input-google-client-id' || activeEl.id === 'input-nickname' || activeEl.id === 'input-gmail');
+            if (!typingInMenu) {
+              renderModals();
+            }
+          }
+        },
+      })
+    : null;
 
   function saveGame(force = false) {
     if (!engine.state) return;
     if (!force && !ui.sessionActive) return;
     const mode = engine.state.gameMode || ui.selectedMode || 'normal';
-    safeSetLS(getSaveKeyForCurrentUser(mode), engine.exportSaveData());
+    const email = getActiveEmail();
+    writeSaveSlotForEmail(email, mode, engine.exportSaveData(), Date.now());
+    if (cloudSync) cloudSync.scheduleUpload(Boolean(force));
   }
 
   function hasSavedGame(modeOverride) {
@@ -157,10 +311,12 @@
   }
 
   function clearSavedGame(modeOverride) {
-    safeRemoveLS(getSaveKeyForCurrentUser(modeOverride));
+    const email = getActiveEmail();
+    const mode = modeOverride || (typeof ui !== 'undefined' && ui.selectedMode ? ui.selectedMode : 'normal');
+    // 寫入清除墓碑時間戳，讓其他裝置同步時也會尊重此次重製
+    writeSaveSlotForEmail(email, mode, null, Date.now());
+    if (cloudSync) cloudSync.scheduleUpload(true);
   }
-
-  const LS_LB_SETTINGS = 'tw_blind_stock_lb_settings_v2';
 
   function loadLeaderboardSettings() {
     try {
@@ -177,6 +333,8 @@
 
   function saveLeaderboardSettings(settings) {
     safeSetLS(LS_LB_SETTINGS, JSON.stringify(settings));
+    safeSetLS(LS_LB_SETTINGS_TS, String(Date.now()));
+    if (cloudSync) cloudSync.scheduleUpload(true);
   }
 
   function loadLeaderboard() {
@@ -195,6 +353,7 @@
 
   function saveLeaderboard(list) {
     safeSetLS(LS_LEADERBOARD, JSON.stringify(list));
+    if (cloudSync) cloudSync.scheduleUpload(true);
   }
 
   function recordOutcomeToLeaderboard(statusType) {
@@ -625,8 +784,24 @@
   function renderTopBar() {
     const s = engine.state;
     const profile = getCurrentProfile();
+    const cs = cloudSync ? cloudSync.getStatus() : null;
     $('top-date').textContent = `第 ${s.year} 年 Q${s.quarter}・第 ${s.monthInQuarter} 月・第 ${s.dayInMonth}/${TRADING_DAYS_PER_MONTH} 日`;
-    $('top-account-pill').textContent = profile ? `📧 ${profile.name} (${profile.email})` : '👤 訪客模式（可回首頁綁定 Gmail）';
+    const pill = $('top-account-pill');
+    if (pill) {
+      if (cs && cs.isConnected && profile) {
+        pill.textContent = cs.state === 'syncing' ? `🔄 ${profile.name}・同步中…` : `☁️ ${profile.name}・已雲端同步`;
+        pill.className = 'px-2.5 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 truncate max-w-[215px] cursor-pointer transition';
+      } else if (cs && cs.state === 'token_expired' && profile) {
+        pill.textContent = `🟡 ${profile.name}・點此續連雲端`;
+        pill.className = 'px-2.5 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/45 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 truncate max-w-[215px] cursor-pointer transition';
+      } else if (profile) {
+        pill.textContent = `📧 ${profile.name}（僅本機・點此雲端登入）`;
+        pill.className = 'px-2.5 py-1.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]/60 truncate max-w-[215px] cursor-pointer transition';
+      } else {
+        pill.textContent = '☁️ 訪客模式（點此雲端登入）';
+        pill.className = 'px-2.5 py-1.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]/60 truncate max-w-[215px] cursor-pointer transition';
+      }
+    }
 
     const modeBadge = $('top-mode-badge');
     if (modeBadge) {
@@ -3308,46 +3483,182 @@
     });
   }
 
-  // 右上角三橫線選單：設置榜單（排序、破產收錄、清空）＋ Gmail 帳號綁定 ＋ 存檔管理
+  // 右上角三橫線選單：Google 帳號跨裝置雲端存檔 ＋ 榜單設定 ＋ 存檔管理
   function renderLandingMenuModal(container) {
     const profile = getCurrentProfile();
     const hasSave = hasSavedGame();
+    const hasNormalSave = hasSavedGame('normal');
+    const hasLeekSave = hasSavedGame('leek');
     const settings = loadLeaderboardSettings();
     const totalRecs = loadLeaderboard().length;
+    const cs = cloudSync
+      ? cloudSync.getStatus()
+      : { configured: false, configuredVia: 'none', clientId: '', isOriginSupported: false, state: 'disconnected', isConnected: false, email: '', name: '', picture: '', lastSyncedAt: 0, lastError: '' };
+
+    const isGoogleAccount = Boolean(profile && (profile.authType === 'google' || cs.isConnected || cs.state === 'token_expired'));
+    const isBusy = cs.state === 'signing_in' || cs.state === 'syncing';
+    const currentOrigin =
+      typeof window !== 'undefined' && window.location && /^https?:$/.test(window.location.protocol)
+        ? window.location.origin
+        : 'https://你的網域.vercel.app';
+
+    const googleGIconSvg = `<svg width="16" height="16" viewBox="0 0 24 24" class="shrink-0" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>`;
+
+    let statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]">未登入</span>`;
+    if (cs.state === 'signing_in') {
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/35">⏳ Google 驗證中…</span>`;
+    } else if (cs.state === 'syncing') {
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/35">🔄 雲端同步中…</span>`;
+    } else if (cs.isConnected) {
+      const syncClock = cs.lastSyncedAt ? ` ${formatSyncClock(cs.lastSyncedAt)}` : '';
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">🟢 已同步${syncClock}</span>`;
+    } else if (cs.state === 'token_expired') {
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">🟡 授權逾時・需續連</span>`;
+    } else if (cs.state === 'error') {
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/35">🟠 同步異常</span>`;
+    } else if (profile) {
+      statusBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300">僅本機</span>`;
+    }
+
+    const avatarHtml = profile && profile.picture
+      ? `<img src="${escapeHtmlAttr(profile.picture)}" alt="" referrerpolicy="no-referrer" class="w-9 h-9 rounded-full border border-[var(--border)] object-cover shrink-0" />`
+      : `<div class="w-9 h-9 rounded-full bg-[var(--primary)]/20 border border-[var(--primary)]/40 text-[var(--primary)] font-black text-sm flex items-center justify-center shrink-0">${escapeHtmlAttr(((profile && profile.name) || 'G').slice(0, 1).toUpperCase())}</div>`;
+
+    const setupBlockHtml = !cs.configured
+      ? `<div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/35 space-y-2">
+          <div class="font-bold text-amber-300">⚙️ 首次啟用 Google 雲端存檔設定（只需設一次）</div>
+          <ol class="list-decimal list-inside space-y-1 text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+            <li>前往 Google Cloud Console 啟用 <strong class="text-[var(--foreground)]">Google Drive API</strong>。</li>
+            <li>建立 <strong class="text-[var(--foreground)]">OAuth 2.0 用戶端 ID（網頁應用程式）</strong>，於「已授權的 JavaScript 來源」填入：<code class="px-1 py-0.5 rounded bg-[var(--background)] text-sky-300 select-all">${escapeHtmlAttr(currentOrigin)}</code></li>
+            <li>將 <strong class="text-[var(--foreground)]">Client ID</strong> 設於 Vercel 環境變數 <code class="px-1 py-0.5 rounded bg-[var(--background)] text-emerald-300">GOOGLE_CLIENT_ID</code>（全體玩家自動啟用），或直接貼於下方立即測試：</li>
+          </ol>
+          <div class="flex gap-1.5 pt-0.5">
+            <input id="input-google-client-id" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" value="${escapeHtmlAttr(cs.clientId)}" placeholder="貼上 xxxx.apps.googleusercontent.com" class="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono text-[11px]" />
+            <button id="btn-save-google-cid" type="button" class="px-3 py-2 rounded-lg font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">儲存</button>
+          </div>
+        </div>`
+      : `<details class="pt-1">
+          <summary class="text-[11px] text-[var(--muted-foreground)] cursor-pointer hover:text-[var(--foreground)] select-none">
+            ✅ Google 雲端 API 已就緒（${cs.configuredVia === 'env' ? 'Vercel 環境變數' : cs.configuredVia === 'code' ? '內建設定' : '自訂 Client ID'}）
+          </summary>
+          <div class="mt-2 p-2.5 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2 text-[11px]">
+            <div class="text-[var(--muted-foreground)] break-all font-mono">Client ID: ${escapeHtmlAttr(cs.clientId.slice(0, 14))}…${escapeHtmlAttr(cs.clientId.slice(-28))}</div>
+            ${
+              cs.configuredVia === 'custom'
+                ? `<div class="flex gap-1.5">
+                    <input id="input-google-client-id" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" value="${escapeHtmlAttr(cs.clientId)}" class="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-mono text-[11px]" />
+                    <button id="btn-save-google-cid" type="button" class="px-2.5 py-1.5 rounded-lg font-bold bg-[var(--secondary)] shrink-0">更新</button>
+                    <button id="btn-clear-google-cid" type="button" class="px-2.5 py-1.5 rounded-lg text-[var(--error)] border border-[var(--error)]/40 shrink-0">清除</button>
+                  </div>`
+                : `<div class="text-[var(--muted-foreground)]">已授權來源須包含：<code class="select-all text-sky-300">${escapeHtmlAttr(currentOrigin)}</code></div>`
+            }
+          </div>
+        </details>`;
 
     container.innerHTML = `
       <div class="modal-sheet-enter bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-lg w-full max-h-[88dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-5">
-        <div class="flex items-center justify-between border-b border-[var(--border)] pb-3">
+        <div class="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
           <div>
-            <h2 class="text-lg font-black tracking-wide">選單 ＆ 榜單設定</h2>
-            <div class="text-xs text-[var(--muted-foreground)]">Gmail 帳號綁定、好友積分榜設定與存檔管理</div>
+            <h2 class="text-lg font-black tracking-wide">選單 ＆ 雲端同步設定</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">Google 帳號跨裝置雲端存檔、好友榜單與開局管理</div>
           </div>
-          <button id="btn-modal-close" class="px-3.5 py-1.5 rounded-full border border-[var(--border)] text-xs font-semibold hover:border-[var(--foreground)]">關閉</button>
+          <button id="btn-modal-close" class="px-3.5 py-1.5 rounded-full border border-[var(--border)] text-xs font-semibold hover:border-[var(--foreground)] shrink-0 whitespace-nowrap">關閉</button>
         </div>
 
-        <!-- 1. Gmail 帳號綁定 -->
-        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5 text-xs">
-          <div class="font-extrabold">📧 Gmail 帳號保存與同步</div>
+        <!-- 1. Google 帳號一鍵登入與跨裝置雲端存檔（Google Drive appDataFolder） -->
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-3 text-xs">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="font-extrabold">☁️ Google 帳號跨裝置雲端存檔</div>
+            ${statusBadgeHtml}
+          </div>
+
           ${
-            profile && !ui.gmailEditing
-              ? `<div class="flex items-center justify-between gap-2 flex-wrap">
-                  <div class="min-w-0">
-                    <div class="font-bold">${profile.name}</div>
-                    <div class="font-mono text-[var(--muted-foreground)] truncate">${profile.email}</div>
+            profile && isGoogleAccount
+              ? `<div class="space-y-2.5">
+                  <div class="flex items-center justify-between gap-2.5">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      ${avatarHtml}
+                      <div class="min-w-0">
+                        <div class="font-bold text-sm truncate">${escapeHtmlAttr(profile.name)}</div>
+                        <div class="font-mono text-[11px] text-[var(--muted-foreground)] truncate">${escapeHtmlAttr(profile.email)}</div>
+                      </div>
+                    </div>
+                    <button id="btn-menu-gmail-logout" type="button" class="px-2.5 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--foreground)] bg-[var(--secondary)]/60 shrink-0">登出</button>
                   </div>
-                  <div class="flex gap-1.5">
-                    <button id="btn-menu-gmail-edit" class="px-3 py-1 rounded-lg bg-[var(--secondary)] font-semibold">切換</button>
-                    <button id="btn-menu-gmail-logout" class="px-3 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--foreground)]">登出</button>
+
+                  ${
+                    ui.gmailEditing
+                      ? `<div class="flex gap-2 pt-0.5">
+                          <input id="input-nickname" type="text" maxlength="16" enterkeyhint="done" value="${escapeHtmlAttr(profile.name)}" placeholder="輸入新的顯示暱稱" class="flex-1 px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+                          <button id="btn-save-nickname" type="button" class="px-3.5 py-2 rounded-xl font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">儲存</button>
+                          <button id="btn-cancel-nickname" type="button" class="px-3 py-2 rounded-xl bg-[var(--secondary)] shrink-0">取消</button>
+                        </div>`
+                      : ''
+                  }
+
+                  ${
+                    cs.isConnected
+                      ? `<div class="flex flex-wrap gap-1.5">
+                          <button id="btn-cloud-sync-now" type="button" ${isBusy ? 'disabled' : ''} class="flex-1 min-w-[115px] py-2 px-3 rounded-xl font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 disabled:opacity-50">
+                            ${cs.state === 'syncing' ? '🔄 同步中…' : '☁️ 立即雙向同步'}
+                          </button>
+                          <button id="btn-menu-gmail-edit" type="button" class="py-2 px-3 rounded-xl font-semibold bg-[var(--secondary)] hover:opacity-85">改暱稱</button>
+                          <button id="btn-google-switch" type="button" ${isBusy ? 'disabled' : ''} class="py-2 px-3 rounded-xl font-semibold bg-[var(--secondary)] hover:opacity-85">切換帳號</button>
+                        </div>`
+                      : `<div class="flex flex-wrap gap-1.5">
+                          <button id="btn-google-reconnect" type="button" ${isBusy ? 'disabled' : ''} class="flex-1 py-2.5 px-3 rounded-xl font-bold bg-white text-slate-900 hover:bg-slate-100 flex items-center justify-center gap-2 shadow-sm disabled:opacity-60">
+                            ${googleGIconSvg}
+                            <span>${cs.state === 'signing_in' ? '驗證中…' : '重新連線 Google 雲端同步'}</span>
+                          </button>
+                          <button id="btn-google-switch" type="button" ${isBusy ? 'disabled' : ''} class="py-2.5 px-3 rounded-xl font-semibold bg-[var(--secondary)] hover:opacity-85">切換帳號</button>
+                        </div>`
+                  }
+
+                  <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div class="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between">
+                      <span class="text-[var(--muted-foreground)]">一般模式</span>
+                      <span class="font-semibold ${hasNormalSave ? 'text-emerald-400' : 'text-[var(--muted-foreground)]'}">${hasNormalSave ? '已建立進度' : '尚未開局'}</span>
+                    </div>
+                    <div class="px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between">
+                      <span class="text-[var(--muted-foreground)]">🥬 韭留美模式</span>
+                      <span class="font-semibold ${hasLeekSave ? 'text-emerald-400' : 'text-[var(--muted-foreground)]'}">${hasLeekSave ? '已建立進度' : '尚未開局'}</span>
+                    </div>
                   </div>
                 </div>`
-              : `<div class="space-y-2">
-                  <input id="input-gmail" type="email" inputmode="email" autocapitalize="none" autocorrect="off" enterkeyhint="next" value="${profile ? profile.email : ''}" placeholder="輸入 Gmail（例：trader@gmail.com）" class="w-full px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
-                  <div class="flex gap-2">
-                    <input id="input-nickname" type="text" maxlength="16" enterkeyhint="done" value="${profile ? profile.name : ''}" placeholder="顯示暱稱（選填）" class="flex-1 px-3 py-2 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
-                    <button id="btn-bind-gmail" class="px-4 py-2 rounded-xl font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">綁定</button>
+              : `<div class="space-y-2.5">
+                  ${
+                    profile
+                      ? `<div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 flex items-center justify-between gap-2">
+                          <div class="min-w-0">
+                            <div class="font-bold text-amber-300 truncate">${escapeHtmlAttr(profile.name)} (${escapeHtmlAttr(profile.email)})</div>
+                            <div class="text-[11px] text-[var(--muted-foreground)]">此為舊版僅本機標記，點擊下方 Google 登入即可升級跨裝置雲端同步</div>
+                          </div>
+                          <button id="btn-menu-gmail-logout" type="button" class="px-2.5 py-1 rounded-lg bg-[var(--secondary)] shrink-0">切回訪客</button>
+                        </div>`
+                      : ''
+                  }
+                  <button id="btn-google-signin" type="button" ${isBusy ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl font-bold bg-white text-slate-900 hover:bg-slate-100 active:scale-[0.99] transition flex items-center justify-center gap-2.5 shadow-sm cursor-pointer disabled:opacity-60">
+                    ${googleGIconSvg}
+                    <span>${cs.state === 'signing_in' ? '正在連線 Google 帳號…' : '使用 Google 帳號登入並雲端同步'}</span>
+                  </button>
+                  <div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+                    登入後自動將「一般模式、韭留美模式與好友榜單」存於您個人 Google 雲端硬碟專屬隱藏區（<code class="text-[var(--foreground)]">appDataFolder</code>），手機與電腦無縫接續，本遊戲無法存取您雲端中的其他檔案。
                   </div>
                 </div>`
           }
+
+          ${
+            cs.lastError
+              ? `<div class="px-2.5 py-2 rounded-lg bg-rose-500/12 border border-rose-500/35 text-rose-300 text-[11px] leading-relaxed">⚠️ ${escapeHtmlAttr(cs.lastError)}</div>`
+              : ''
+          }
+          ${
+            !cs.isOriginSupported
+              ? `<div class="px-2.5 py-2 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300 text-[11px] leading-relaxed">💡 目前以本機離線檔案開啟，Google OAuth 將於正式網站（Vercel／GitHub Pages）自動啟用，本機存檔照常運作。</div>`
+              : ''
+          }
+
+          ${setupBlockHtml}
         </div>
 
         <!-- 2. 榜單設定 -->
@@ -3418,11 +3729,11 @@
         <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 text-xs">
           <div class="font-extrabold">🎮 遊戲存檔管理</div>
           <div class="text-[var(--muted-foreground)]">
-            目前帳號狀態：${hasSave ? '✅ 有進行中的交易存檔（按「開市」將自動續玩）' : '尚未開局（按「開市」即領取 100 萬展開第 1 年）'}
+            目前模式（${ui.selectedMode === 'leek' ? '🥬 韭留美模式' : '一般模式'}）狀態：${hasSave ? '✅ 有進行中的交易存檔（按「開市」將自動續玩）' : '尚未開局（按「開市」即領取 100 萬展開第 1 年）'}
           </div>
           ${
             hasSave
-              ? `<button id="btn-menu-reset-save" class="w-full py-2 rounded-xl font-bold bg-[var(--secondary)] hover:opacity-85">放棄目前存檔・重新開新局 (100萬)</button>`
+              ? `<button id="btn-menu-reset-save" class="w-full py-2 rounded-xl font-bold bg-[var(--secondary)] hover:opacity-85">放棄目前模式存檔・重新開新局 (100萬)</button>`
               : ''
           }
         </div>
@@ -3430,9 +3741,87 @@
 
     $('btn-modal-close').addEventListener('click', () => {
       ui.gmailEditing = false;
-      ui.activeModal = null;
+      ui.activeModal = ui.screen === 'game' && engine.state && engine.state.status === 'premarket' ? 'paper' : null;
       renderModals();
     });
+
+    const handleGoogleAuthFlow = async (mode) => {
+      if (!cloudSync) {
+        showToast('雲端同步模組未載入', 'error');
+        return;
+      }
+      const st = cloudSync.getStatus();
+      if (!st.configured) {
+        const cidInput = $('input-google-client-id');
+        if (cidInput) {
+          cidInput.focus();
+          showToast('請先於下方填入 Google OAuth Client ID 並點「儲存」', 'warn');
+        } else {
+          showToast('尚未設定 Google OAuth Client ID', 'error');
+        }
+        return;
+      }
+      const res = mode === 'reconnect'
+        ? await cloudSync.reconnect(profile ? profile.email : '')
+        : await cloudSync.signIn({ prompt: 'select_account' });
+      if (res.ok) {
+        // 若正在進行中的訪客局剛綁定全新空白雲端帳號，順手把目前盤中進度立即備份上雲
+        if (ui.sessionActive && engine.state) {
+          const activeMode = engine.state.gameMode || ui.selectedMode || 'normal';
+          const alreadyHasSlot = Boolean(safeGetLS(getSaveKeyForCurrentUser(activeMode)));
+          if (!alreadyHasSlot) {
+            saveGame(true);
+          }
+        }
+        syncLandingResetButton();
+        if (ui.screen === 'game') renderAll();
+        else renderModals();
+        showToast(res.message, 'success');
+      } else {
+        showToast(res.message || 'Google 登入失敗', 'error');
+        renderModals();
+      }
+    };
+
+    const signInBtn = $('btn-google-signin');
+    if (signInBtn) signInBtn.addEventListener('click', () => handleGoogleAuthFlow('signin'));
+
+    const switchBtn = $('btn-google-switch');
+    if (switchBtn) switchBtn.addEventListener('click', () => handleGoogleAuthFlow('signin'));
+
+    const reconnectBtn = $('btn-google-reconnect');
+    if (reconnectBtn) reconnectBtn.addEventListener('click', () => handleGoogleAuthFlow('reconnect'));
+
+    const syncNowBtn = $('btn-cloud-sync-now');
+    if (syncNowBtn && cloudSync) {
+      syncNowBtn.addEventListener('click', async () => {
+        if (ui.sessionActive && engine.state) saveGame(true);
+        const res = await cloudSync.syncNow();
+        showToast(res.message, res.ok ? 'success' : 'error');
+        syncLandingResetButton();
+        if (ui.screen === 'game') renderAll();
+        else renderModals();
+      });
+    }
+
+    const saveCidBtn = $('btn-save-google-cid');
+    if (saveCidBtn && cloudSync) {
+      saveCidBtn.addEventListener('click', () => {
+        const val = ($('input-google-client-id').value || '').trim();
+        const res = cloudSync.setCustomClientId(val);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (res.ok) renderModals();
+      });
+    }
+
+    const clearCidBtn = $('btn-clear-google-cid');
+    if (clearCidBtn && cloudSync) {
+      clearCidBtn.addEventListener('click', () => {
+        cloudSync.clearCustomClientId();
+        showToast('已清除自訂 Google Client ID', 'info');
+        renderModals();
+      });
+    }
 
     const editBtn = $('btn-menu-gmail-edit');
     if (editBtn) {
@@ -3441,37 +3830,48 @@
         renderModals();
       });
     }
-    const logoutBtn = $('btn-menu-gmail-logout');
-    if (logoutBtn) {
-      logoutBtn.addEventListener('click', () => {
-        setActiveEmail('');
+
+    const cancelNameBtn = $('btn-cancel-nickname');
+    if (cancelNameBtn) {
+      cancelNameBtn.addEventListener('click', () => {
         ui.gmailEditing = false;
-        syncLandingResetButton();
-        showToast('已切換為訪客模式', 'info');
         renderModals();
       });
     }
-    const bindBtn = $('btn-bind-gmail');
-    if (bindBtn) {
-      bindBtn.addEventListener('click', () => {
-        const rawEmail = ($('input-gmail').value || '').trim().toLowerCase();
-        const rawName = ($('input-nickname').value || '').trim();
-        if (!rawEmail || !rawEmail.includes('@') || !rawEmail.includes('.')) {
-          showToast('請輸入有效的 Gmail 信箱格式', 'error');
+
+    const saveNameBtn = $('btn-save-nickname');
+    if (saveNameBtn && profile) {
+      saveNameBtn.addEventListener('click', () => {
+        const rawName = ($('input-nickname').value || '').trim().slice(0, 16);
+        if (!rawName) {
+          showToast('請輸入有效的顯示暱稱', 'error');
           return;
         }
         const profiles = loadProfiles();
-        const existing = profiles[rawEmail] || { seenGuide: false };
-        profiles[rawEmail] = {
-          ...existing,
-          email: rawEmail,
-          name: rawName || existing.name || rawEmail.split('@')[0],
+        profiles[profile.email] = {
+          ...profile,
+          name: rawName,
+          customName: true,
+          updatedAt: Date.now(),
         };
         saveProfiles(profiles);
-        setActiveEmail(rawEmail);
+        ui.gmailEditing = false;
+        if (cloudSync) cloudSync.scheduleUpload(true);
+        showToast(`✅ 暱稱已更新為「${rawName}」並同步至雲端`, 'success');
+        if (ui.screen === 'game') renderTopBar();
+        renderModals();
+      });
+    }
+
+    const logoutBtn = $('btn-menu-gmail-logout');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', () => {
+        if (cloudSync) cloudSync.signOut();
+        setActiveEmail('');
         ui.gmailEditing = false;
         syncLandingResetButton();
-        showToast(`✅ 已綁定 ${rawEmail}`, 'success');
+        showToast('已登出並切換為訪客模式（本機進度已保留）', 'info');
+        if (ui.screen === 'game') renderTopBar();
         renderModals();
       });
     }
@@ -3946,6 +4346,14 @@
       ui.activeModal = 'police';
       renderModals();
     });
+    const topAccountPill = $('top-account-pill');
+    if (topAccountPill) {
+      topAccountPill.addEventListener('click', () => {
+        ui.gmailEditing = false;
+        ui.activeModal = 'landing_menu';
+        renderModals();
+      });
+    }
     $('btn-open-guide').addEventListener('click', () => {
       ui.activeModal = 'guide';
       renderModals();
@@ -4294,10 +4702,13 @@
       }
     });
 
-    // 玩家臨時切出 App、關閉分頁或重新整理時立即自動保存遊戲進度！
+    // 玩家臨時切出 App、關閉分頁或重新整理時立即自動保存遊戲進度（並觸發背景雲端上傳）！
     const persistIfActive = () => {
       if (ui.sessionActive && engine.state) {
-        saveGame();
+        saveGame(true);
+      }
+      if (cloudSync && cloudSync.getStatus().isConnected) {
+        cloudSync.flushUploadNow();
       }
     };
     document.addEventListener('visibilitychange', () => {
@@ -4339,10 +4750,27 @@
     });
   }
 
-  // ---------------- 啟動：停在初始頁（有進度時於「開市」旁顯示重製鈕，單點「開市」即繼續） ----------------
+  // ---------------- 啟動：還原 Google 雲端會話（若有效）並停在初始頁 ----------------
+
+  function initGoogleCloudSessionOnBoot() {
+    if (!cloudSync) return;
+    const profile = getCurrentProfile();
+    if (!profile || profile.authType !== 'google') return;
+    const restored = cloudSync.restoreSessionIfValid(profile.email);
+    if (restored) {
+      // 同分頁重新整理且權杖仍有效：靜默拉取最新雲端存檔，無需再次彈窗
+      cloudSync.syncNow().then(() => {
+        if (ui.screen === 'landing') syncLandingResetButton();
+        else if (ui.screen === 'game') renderTopBar();
+      });
+    } else {
+      cloudSync.markStoredGoogleAccount(profile);
+    }
+  }
 
   engine.createNewGame();
   ui.sessionActive = false;
+  initGoogleCloudSessionOnBoot();
   bindEvents();
   renderAll();
   startMainLoop();

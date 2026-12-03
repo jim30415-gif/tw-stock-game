@@ -8,6 +8,7 @@ const tpl = fs.readFileSync(path.join(dir, 'template.html'), 'utf8');
 const dataJs = fs.readFileSync(path.join(dir, 'data.js'), 'utf8');
 const engineJs = fs.readFileSync(path.join(dir, 'engine.js'), 'utf8');
 const visualsJs = fs.readFileSync(path.join(dir, 'visuals.js'), 'utf8');
+const cloudSyncJs = fs.readFileSync(path.join(dir, 'cloud_sync.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
 
 const tailwindCssPath = path.join(dir, 'tailwind.min.css');
@@ -20,10 +21,15 @@ function stripModuleExports(code) {
   return code.replace(/if\s*\(typeof module !== 'undefined' && module\.exports\)\s*\{[\s\S]*?\}\s*$/, '');
 }
 
+const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+const runtimeConfigJs = `window.__GOOGLE_CLIENT_ID__ = ${JSON.stringify(googleClientId)};`;
+
 const combinedJs = [
+  runtimeConfigJs,
   stripModuleExports(dataJs),
   stripModuleExports(engineJs),
   visualsJs,
+  stripModuleExports(cloudSyncJs),
   appJs,
 ].join('\n\n');
 

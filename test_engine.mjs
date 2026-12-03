@@ -357,4 +357,60 @@ assert.equal(sellAct10.realized, hv10.pnl, '現股持股顯示損益必須與實
 assert.equal(eng10.getNetAssets(), netBeforeSell, '賣出前後總淨資產應完全一致無落差');
 console.log('✅ 14. 現股持股淨值／損益（含手續費與交易稅）與賣出金額完全一致驗證通過');
 
-console.log('🎉 所有核心規則與數學測試（14/14）全數通過！');
+// 15. 驗證跨季與跨年度銜接：嚴格以前一季／前一年收盤點數與個股收盤價為基礎，僅複製歷史漲跌比例（零跳空斷層、零負向漂移、不出現單年 15000 崩到 5000）
+const eng11 = new TwStockGameEngine(dataLib);
+eng11.createNewGame();
+let maxTransJump = 0;
+let minMultiYearTaiex = eng11.state.taiex;
+let maxDriftAcrossQuarters = 0;
+for (let y = 1; y <= 3; y++) {
+  const yStartTaiex = eng11.state.taiex;
+  const qScheds = eng11.state.yearSchedule.quarters;
+  assert.equal(qScheds[0].startTaiex, yStartTaiex, `第 ${y} 年 Q1 必須精準承接前一年收盤點數`);
+
+  // 檢查同一年 Q1→Q2→Q3→Q4 逐季收盤點數與個股收盤價完全無縫銜接
+  for (let qi = 0; qi < qScheds.length; qi++) {
+    const qs = qScheds[qi];
+    const hq = qs.historicalQuarter;
+    const targetQ = (1 + hq.monthlyMarket[0]) * (1 + hq.monthlyMarket[1]) * (1 + hq.monthlyMarket[2]) - 1;
+    const drift = Math.abs(qs.quarterMarketReturn - targetQ);
+    maxDriftAcrossQuarters = Math.max(maxDriftAcrossQuarters, drift);
+    assert.ok(drift < 0.035, `季度 ${hq.quarterLabel} 漲跌比例偏差過大: ${(drift * 100).toFixed(2)}%`);
+    if (qi > 0) {
+      assert.equal(qs.startTaiex, qScheds[qi - 1].endTaiex, '相鄰季度收盤點數必須完全銜接');
+      dataLib.TW_STOCKS_BASE.forEach((s) => {
+        assert.equal(
+          qs.days[0].stocks[s.id].prevClose,
+          qScheds[qi - 1].endPrices[s.id],
+          `相鄰季度個股 ${s.id} 收盤價必須完全銜接`
+        );
+      });
+    }
+  }
+
+  for (let d = 0; d < DAYS_PER_YEAR; d++) {
+    const prevT = eng11.state.taiex;
+    eng11.workPoliceSingleDay();
+    const dayJump = Math.abs(eng11.state.taiex - prevT) / prevT;
+    if (dayJump > maxTransJump) maxTransJump = dayJump;
+    if (eng11.state.taiex < minMultiYearTaiex) minMultiYearTaiex = eng11.state.taiex;
+    if (eng11.state.status === 'annual_settlement') break;
+  }
+
+  const yEndTaiex = eng11.state.taiex;
+  const yEndPrices = { ...eng11.state.prices };
+  assert.ok(yEndTaiex / yStartTaiex > 0.62, `單年大盤不應出現不合理腰斬暴跌: ${yStartTaiex} -> ${yEndTaiex}`);
+
+  if (eng11.state.status === 'annual_settlement') {
+    eng11.continueToNextYear();
+    assert.equal(eng11.state.taiex, yEndTaiex, '跨年開盤前大盤點數必須精準承接前一年收盤點數');
+    assert.equal(eng11.state.taiexPrevClose, yEndTaiex, '跨年首日昨收點數必須等於前一年收盤點數');
+    dataLib.TW_STOCKS_BASE.forEach((s) => {
+      assert.equal(eng11.state.prices[s.id], yEndPrices[s.id], `跨年個股 ${s.id} 必須承接前一年收盤價`);
+    });
+  }
+}
+assert.ok(maxTransJump <= 0.10, `單日最大波動不應超過台股 ±10% 漲跌停: ${(maxTransJump * 100).toFixed(2)}%`);
+console.log(`✅ 15. 跨季與跨年無縫銜接（僅複製漲跌比例、最大季偏差 ${(maxDriftAcrossQuarters * 100).toFixed(2)}%、最大單日變動 ${(maxTransJump * 100).toFixed(2)}%、3 年最低點 ${Math.round(minMultiYearTaiex)}）驗證通過`);
+
+console.log('🎉 所有核心規則與數學測試（15/15）全數通過！');

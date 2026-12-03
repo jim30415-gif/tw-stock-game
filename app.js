@@ -2637,7 +2637,10 @@
         </div>
 
         <div class="space-y-2">
-          <div class="text-xs font-extrabold">🎁 本年度 4 季真實台股歷史年份大揭曉！</div>
+          <div class="flex flex-wrap items-baseline justify-between gap-1">
+            <div class="text-xs font-extrabold">🎁 本年度 4 季真實台股歷史年份大揭曉！</div>
+            <div class="text-[11px] text-[var(--muted-foreground)]">皆以前一季／前一年收盤點數為基準，僅複製該季漲跌比例</div>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             ${r.revealedQuarters
               .map(

@@ -112,28 +112,82 @@ function clamp(v, lo, hi) {
 function selectShuffledYearQuarters(dataLib, excludeIds = []) {
   const all = dataLib.HISTORICAL_QUARTERS;
   const freshPool = all.filter((q) => !excludeIds.includes(q.id));
-  const pool = freshPool.length >= 4 ? freshPool : all;
+  const pool = freshPool.length >= 8 ? freshPool : all;
 
-  // 確保一年四季中既有行情也有起伏，但年份完全隨機打亂
-  const shuffled = shuffleArray(pool);
-  return shuffled.slice(0, QUARTERS_PER_YEAR);
+  const isCrash = (q) => q.regime === 'crash';
+  const isBearOrChoppy = (q) => q.regime === 'bear' || q.regime === 'choppy';
+  const isBull = (q) => !isCrash(q) && !isBearOrChoppy(q);
+
+  const bullPool = shuffleArray(pool.filter(isBull));
+  const bearPool = shuffleArray(pool.filter(isBearOrChoppy));
+  const crashPool = shuffleArray(pool.filter(isCrash));
+  const fallbackPool = shuffleArray(all);
+
+  // 確保每年四季隨機打亂不同歷史年份，但不會把多場跨年代股災硬堆在同一年度導致大盤異常腰斬
+  // - 單年最多 1 季極端股災（crash），且多數年份兼具多頭與修正起伏（2~3 季偏多 + 1~2 季偏空／震盪）
+  const picked = [];
+  const usedIds = new Set();
+  const usedYears = new Set();
+
+  const takeOne = (primaryList, secondaryList = fallbackPool) => {
+    // 優先選取不同歷史年份且尚未選過的季度
+    let found = primaryList.find((q) => !usedIds.has(q.id) && !usedYears.has(q.year));
+    if (!found) found = primaryList.find((q) => !usedIds.has(q.id));
+    if (!found) found = secondaryList.find((q) => !usedIds.has(q.id) && !usedYears.has(q.year));
+    if (!found) found = secondaryList.find((q) => !usedIds.has(q.id));
+    if (found) {
+      picked.push(found);
+      usedIds.add(found.id);
+      usedYears.add(found.year);
+    }
+  };
+
+  const roll = Math.random();
+  if (roll < 0.38) {
+    // 偏多行情年：3 季多頭 + 1 季修正／震盪（偶爾含 1 季急殺）
+    takeOne(bullPool);
+    takeOne(bullPool);
+    takeOne(bullPool);
+    takeOne(Math.random() < 0.25 ? crashPool : bearPool, bearPool);
+  } else if (roll < 0.82) {
+    // 平衡多空年：2 季多頭 + 2 季修正／震盪（不含雙股災）
+    takeOne(bullPool);
+    takeOne(bullPool);
+    takeOne(bearPool);
+    takeOne(bearPool, bullPool);
+  } else {
+    // 震盪修正年：2 季多頭 + 1 季急殺股災 + 1 季溫和修正（單年仍貼近真實台股空頭年幅度，不會 15000 崩到 5000）
+    takeOne(bullPool);
+    takeOne(bullPool);
+    takeOne(crashPool, bearPool);
+    takeOne(bearPool);
+  }
+
+  while (picked.length < QUARTERS_PER_YEAR) {
+    takeOne(fallbackPool);
+  }
+
+  // 最後徹底打亂四季順序，玩家完全無法預判 Q1~Q4 哪一季偏多或偏空
+  return shuffleArray(picked);
 }
 
-function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
+function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaiex = 14800.0) {
   const stocks = dataLib.TW_STOCKS_BASE;
   const weights = stocks.map((s) => s.weight);
   const weightSum = weights.reduce((a, b) => a + b, 0);
   const normWeights = weights.map((w) => w / weightSum);
 
-  // 標準化 beta 與 alpha，確保 12 檔加權指數精準貼合真實歷史季大盤走勢
+  // 標準化 beta 與對數 alpha（精準消除 Jensen 不等式負向漂移），確保僅複製歷史季度漲跌比例
   const weightedBeta = stocks.reduce((acc, s, i) => acc + normWeights[i] * s.beta, 0);
-  const rawAlphas = stocks.map((s) => historicalQuarter.stockAlpha[s.id] || 0);
-  const weightedAlpha = rawAlphas.reduce((acc, a, i) => acc + normWeights[i] * a, 0);
+  const rawAlphas = stocks.map((s) => clamp(historicalQuarter.stockAlpha[s.id] || 0, -0.55, 1.40));
+  const weightedFactor = rawAlphas.reduce((acc, a, i) => acc + normWeights[i] * (1 + a), 0);
+  const logShift = Math.log(Math.max(0.25, weightedFactor));
 
   const effBetas = stocks.map((s) => s.beta / weightedBeta);
-  const effAlphas = rawAlphas.map((a) => a - weightedAlpha);
+  const quarterAlphaLogs = rawAlphas.map((a) => Math.log(1 + a) - logShift);
+  const effAlphas = quarterAlphaLogs.map((lg) => Math.exp(lg) - 1);
 
-  // 1) 生成每日大盤目標對數報酬（每 20 日嚴格對齊真實月走勢）
+  // 1) 生成每日大盤目標對數報酬（每 20 日嚴格對齊真實歷史月份漲跌比例）
   const dailyMarketLog = [];
   for (let m = 0; m < MONTHS_PER_QUARTER; m++) {
     const targetMonthRet = historicalQuarter.monthlyMarket[m];
@@ -171,7 +225,7 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
     stockDailyLogs[s.id] = new Array(DAYS_PER_QUARTER).fill(0);
     stockDayMeta[s.id] = new Array(DAYS_PER_QUARTER).fill(null);
 
-    const quarterAlphaLog = Math.log(1 + clamp(effAlphas[idx], -0.65, 1.50));
+    const quarterAlphaLog = quarterAlphaLogs[idx];
     const monthlyAlphaLog = quarterAlphaLog / MONTHS_PER_QUARTER;
 
     for (let m = 0; m < MONTHS_PER_QUARTER; m++) {
@@ -205,40 +259,62 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
     }
   });
 
-  // 3) 逐日計算收盤價、注入「隔日沖主力開高倒貨」、並模擬籌碼數據
+  // 3) 逐日以前一日收盤價與收盤點數為基準，依漲跌比例推演收盤價，並做月內零漂移校準
   const days = [];
   const runningPrices = { ...startPrices };
+  let runningTaiex = startTaiex;
+  const monthTaiexStart = [startTaiex, startTaiex, startTaiex];
+  const monthTaiexEnd = [startTaiex, startTaiex, startTaiex];
   const prevReturns = {};
   stocks.forEach((s) => {
     prevReturns[s.id] = 0;
   });
 
+  // 預先計算每日目標累計對數指數位置，用於消除跳動單位四捨五入造成的系統性漂移
+  const cumTargetMarketLog = new Array(DAYS_PER_QUARTER).fill(0);
   for (let d = 0; d < DAYS_PER_QUARTER; d++) {
-    const monthInQuarter = Math.floor(d / TRADING_DAYS_PER_MONTH) + 1;
+    cumTargetMarketLog[d] = (d > 0 ? cumTargetMarketLog[d - 1] : 0) + dailyMarketLog[d];
+  }
+
+  for (let d = 0; d < DAYS_PER_QUARTER; d++) {
+    const monthIdx = Math.floor(d / TRADING_DAYS_PER_MONTH);
+    const monthInQuarter = monthIdx + 1;
     const dayInMonth = (d % TRADING_DAYS_PER_MONTH) + 1;
+    if (dayInMonth === 1) {
+      monthTaiexStart[monthIdx] = runningTaiex;
+    }
+
     const dayStocks = {};
     let weightedDayRet = 0;
+
+    // 溫和回補前期累計對數誤差，確保整體漲跌比例緊貼真實歷史季度（零負向漂移）
+    let driftCorrection = 0;
+    if (d > 0) {
+      const actualCumLog = Math.log(Math.max(1e-6, runningTaiex / startTaiex));
+      const targetPrevLog = cumTargetMarketLog[d - 1];
+      const remInMonth = TRADING_DAYS_PER_MONTH - dayInMonth + 1;
+      driftCorrection = clamp((targetPrevLog - actualCumLog) / Math.max(2, remInMonth), -0.012, 0.012);
+    }
 
     stocks.forEach((s, idx) => {
       const prevClose = runningPrices[s.id];
       const limits = getDailyLimits(prevClose);
-      let plannedLog = stockDailyLogs[s.id][d];
+      let plannedLog = clamp(stockDailyLogs[s.id][d] + driftCorrection, -0.098, 0.098);
       const meta = stockDayMeta[s.id][d];
 
       // 隔日沖邏輯：如果昨天大漲 >= 3.2%，高隔日沖傾向股有機率今天遭隔日沖開高倒貨！
+      // 僅於季末前 4 日以前觸發，並 100% 於後續交易日自然回補，避免侵蝕歷史季漲跌比例
       const yesterdayRet = prevReturns[s.id];
       let overnightTrap = false;
-      if (d > 0 && yesterdayRet >= 0.032 && Math.random() < s.dayTradeAffinity * 0.52) {
+      if (d > 0 && d <= DAYS_PER_QUARTER - 4 && yesterdayRet >= 0.032 && Math.random() < s.dayTradeAffinity * 0.52) {
         overnightTrap = true;
         meta.overnightTrap = true;
-        // 若原本要續漲，部分反轉為開高走低（將扣減的報酬溫和分散到後續幾日以保季趨勢不偏）
         const dumpShock = -(0.025 + Math.random() * 0.045);
         const shift = dumpShock - plannedLog;
         plannedLog = clamp(dumpShock, -0.095, -0.012);
-        // 把這筆短線隔日沖衝擊在接下來 3~6 個交易日自然消化回補，保持大盤與個股季趨勢一致
-        const spreadDays = Math.min(5, DAYS_PER_QUARTER - 1 - d);
+        const spreadDays = Math.min(4, DAYS_PER_QUARTER - 1 - d);
         if (spreadDays > 0) {
-          const perDayComp = (-shift * 0.65) / spreadDays;
+          const perDayComp = -shift / spreadDays;
           for (let k = 1; k <= spreadDays; k++) {
             stockDailyLogs[s.id][d + k] = clamp(stockDailyLogs[s.id][d + k] + perDayComp, -0.096, 0.096);
           }
@@ -350,11 +426,19 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
       prevReturns[s.id] = actualRet;
     });
 
+    const taiexPrevClose = runningTaiex;
+    runningTaiex = Number((runningTaiex * (1 + weightedDayRet)).toFixed(2));
+    if (dayInMonth === TRADING_DAYS_PER_MONTH) {
+      monthTaiexEnd[monthIdx] = runningTaiex;
+    }
+
     days.push({
       dayInQuarter: d + 1,
       monthInQuarter,
       dayInMonth,
       marketRet: weightedDayRet,
+      taiexPrevClose,
+      taiexTargetClose: runningTaiex,
       stocks: dayStocks,
     });
   }
@@ -365,14 +449,12 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
     const firstDay = days[m * TRADING_DAYS_PER_MONTH];
     const lastDay = days[(m + 1) * TRADING_DAYS_PER_MONTH - 1];
     const stockRets = {};
-    let mktComp = 0;
-    stocks.forEach((s, idx) => {
+    stocks.forEach((s) => {
       const p0 = firstDay.stocks[s.id].prevClose;
       const p1 = lastDay.stocks[s.id].targetClose;
-      const r = (p1 - p0) / p0;
-      stockRets[s.id] = r;
-      mktComp += normWeights[idx] * r;
+      stockRets[s.id] = (p1 - p0) / p0;
     });
+    const mktComp = (monthTaiexEnd[m] - monthTaiexStart[m]) / Math.max(1, monthTaiexStart[m]);
     monthlySummaries.push({
       monthInQuarter: m + 1,
       marketReturn: mktComp,
@@ -380,20 +462,20 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
     });
   }
 
-  // 計算整季真實累計漲跌幅
+  // 計算整季真實累計漲跌幅（嚴格以 startTaiex 為基礎之複利漲跌比例）
   const qStockReturns = {};
-  let qMarketRet = 0;
-  stocks.forEach((s, idx) => {
+  stocks.forEach((s) => {
     const p0 = startPrices[s.id];
     const p1 = runningPrices[s.id];
-    const r = (p1 - p0) / p0;
-    qStockReturns[s.id] = r;
-    qMarketRet += normWeights[idx] * r;
+    qStockReturns[s.id] = (p1 - p0) / p0;
   });
+  const qMarketRet = (runningTaiex - startTaiex) / Math.max(1, startTaiex);
 
   return {
     historicalQuarter,
     days,
+    startTaiex,
+    endTaiex: runningTaiex,
     endPrices: runningPrices,
     monthlySummaries,
     quarterMarketReturn: qMarketRet,
@@ -401,19 +483,24 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices) {
   };
 }
 
-function buildYearSchedule(dataLib, startPrices, excludeQuarterIds = []) {
+function buildYearSchedule(dataLib, startPrices, startTaiex = 14800.0, excludeQuarterIds = []) {
   const chosenQuarters = selectShuffledYearQuarters(dataLib, excludeQuarterIds);
   const quarters = [];
   let cursorPrices = { ...startPrices };
+  let cursorTaiex = startTaiex;
 
+  // 逐季以前一季（或前一年）的收盤價與收盤點數為基準，只複製該歷史季的漲跌比例
   for (let q = 0; q < QUARTERS_PER_YEAR; q++) {
-    const qSched = buildQuarterSchedule(dataLib, chosenQuarters[q], cursorPrices);
+    const qSched = buildQuarterSchedule(dataLib, chosenQuarters[q], cursorPrices, cursorTaiex);
     quarters.push(qSched);
     cursorPrices = { ...qSched.endPrices };
+    cursorTaiex = qSched.endTaiex;
   }
 
   return {
     quarters,
+    startTaiex,
+    endTaiex: cursorTaiex,
     endPrices: cursorPrices,
   };
 }
@@ -917,7 +1004,7 @@ class TwStockGameEngine {
       tCursor = close;
     }
 
-    const yearSched = buildYearSchedule(this.data, startPrices, []);
+    const yearSched = buildYearSchedule(this.data, startPrices, startTaiex, []);
 
     this.state = {
       status: 'premarket', // 'premarket' | 'trading' | 'postmarket' | 'annual_settlement' | 'bankrupt'
@@ -2507,7 +2594,8 @@ class TwStockGameEngine {
 
     const nextYear = this.state.year + 1;
     const prevIds = this.state.usedQuarterIds.slice(-4);
-    const newSched = buildYearSchedule(this.data, this.state.prices, prevIds);
+    // 以前一年度最終收盤股價與收盤點數為基準，僅複製新年度打亂歷史季度的漲跌比例
+    const newSched = buildYearSchedule(this.data, this.state.prices, this.state.taiex, prevIds);
 
     this.state.year = nextYear;
     this.state.quarter = 1;

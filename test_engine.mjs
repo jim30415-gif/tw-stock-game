@@ -261,7 +261,7 @@ assert.equal(eng6.state.dayLongs.shipping, undefined, '13:30 收盤應自動強�
 assert.equal(eng6.state.lastDayDebrief.autoClosedDayLongs.length, 1, '盤後明細應記載當沖多單強制沖銷');
 console.log('✅ 10. 當沖做多（建倉、即時淨值計算、手動沖銷、13:30 自動強制平倉）驗證通過');
 
-// 11. 驗證借款買股下跌 >= 30% 自動強制平倉 & 全額清償借款後解除強平監控
+// 11. 驗證借款買股下跌 >= 15% 自動強制平倉 & 全額清償借款後解除強平監控
 const eng7 = new TwStockGameEngine(dataLib);
 eng7.createNewGame();
 eng7.startTradingDay();
@@ -271,21 +271,21 @@ assert.equal(buyLoanStock.ok, true);
 assert.equal(eng7.state.holdings.shipping.loanShares, 5000, '借款期間買進之持股應標記為借貸部位');
 const loanBuyPrice = eng7.state.holdings.shipping.loanAvgCost;
 
-// 先跌 25%（未達 30%）→ 不得強制平倉
-eng7.state.currentIntraday.series.shipping.prices[2] = Number((loanBuyPrice * 0.75).toFixed(2));
+// 先跌 12%（未達 15%）→ 不得強制平倉
+eng7.state.currentIntraday.series.shipping.prices[2] = Number((loanBuyPrice * 0.88).toFixed(2));
 eng7.stepMinutes(2);
-assert.equal(eng7.state.holdings.shipping.shares, 5000, '僅跌 25% 尚未達 30%，不應觸發強制平倉');
+assert.equal(eng7.state.holdings.shipping.shares, 5000, '僅跌 12% 尚未達 15%，不應觸發強制平倉');
 
-// 再跌至 -31%（達 30% 以上）→ 必須立即強制平倉並優先清償借款！
+// 再跌至 -16%（達 15% 以上）→ 必須立即強制平倉並優先清償借款！
 const debtBeforeLiq = eng7.state.debt;
-eng7.state.currentIntraday.series.shipping.prices[3] = Number((loanBuyPrice * 0.69).toFixed(2));
+eng7.state.currentIntraday.series.shipping.prices[3] = Number((loanBuyPrice * 0.84).toFixed(2));
 eng7.stepMinutes(1);
-assert.equal(eng7.state.holdings.shipping, undefined, '借款持股下跌達 31% 必須立即強制平倉');
+assert.equal(eng7.state.holdings.shipping, undefined, '借款持股下跌達 16% 必須立即強制平倉');
 assert.ok(eng7.state.debt < debtBeforeLiq, '強制平倉所得應優先償還銀行借款');
 assert.equal(eng7.state.todayForcedLiquidations.length, 1, '應記錄今日強制平倉明細');
 assert.equal(eng7.state.tradeLog[0].side, 'force_liq', '成交紀錄應標註 force_liq');
 
-// 驗證還清全部借款後，買進之個股不再受 -30% 強平限制
+// 驗證還清全部借款後，買進之個股不再受 -15% 強平限制
 eng7.repayBank(eng7.state.debt);
 assert.equal(eng7.state.debt, 0);
 const buyDebtFree = eng7.buyStock('food', 1000);
@@ -294,7 +294,7 @@ assert.equal(eng7.state.holdings.food.loanShares, 0, '無銀行負債買股不�
 eng7.state.currentIntraday.series.food.prices[4] = Number((eng7.state.holdings.food.avgCost * 0.60).toFixed(2));
 eng7.stepMinutes(1);
 assert.equal(eng7.state.holdings.food.shares, 1000, '非借款買股即使跌 40% 亦不強制平倉');
-console.log('✅ 11. 借款買股下跌 ≥30% 立即強制平倉＆優先還款、還清借款解除強平驗證通過');
+console.log('✅ 11. 借款買股下跌 ≥15% 立即強制平倉＆優先還款、還清借款解除強平驗證通過');
 
 // 12. 驗證盤中存檔與原分鐘無縫接續（模擬玩家臨時退出後重新開市續玩）
 const eng8 = new TwStockGameEngine(dataLib);
@@ -312,4 +312,49 @@ assert.equal(eng8Restored.state.conditionalOrders.length, 1, '條件單應完整
 assert.equal(eng8Restored.state.prices.food, eng8.state.prices.food, '當下個股價位應與退出前完全一致');
 console.log('✅ 12. 盤中自動存檔與無縫續玩（原分鐘、持股、條件單、當日走勢完整還原）驗證通過');
 
-console.log('🎉 所有核心規則與數學測試（12/12）全數通過！');
+// 13. 驗證階段性未實現浮虧（未賣出、未達 -15% 強制平倉前）不會強制破產；真正賣出或強平實現虧損才破產
+const eng9 = new TwStockGameEngine(dataLib);
+eng9.createNewGame();
+eng9.startTradingDay();
+eng9.borrowFromBank(12000000); // 借 1,200 萬（總現金 1,300 萬）
+const pSemi = eng9.state.prices.semi;
+const buyShares9 = Math.floor(12500000 / (pSemi * 1.002) / 1000) * 1000;
+const buyRes9 = eng9.buyStock('semi', buyShares9);
+assert.equal(buyRes9.ok, true);
+const entryCost9 = eng9.state.holdings.semi.loanAvgCost;
+
+// 股價跌 11%（帳面總淨資產已轉負，但尚未賣出也未達 -15% 強平線）→ 絕不得破產！
+const drop11Price = Number((entryCost9 * 0.89).toFixed(2));
+for (let m = 1; m <= 10; m++) {
+  eng9.state.currentIntraday.series.semi.prices[m] = drop11Price;
+}
+const step9 = eng9.stepMinutes(5);
+assert.equal(step9.bankrupt, false, '階段性帳面浮虧為負但未賣出／未強平時，不可強制破產');
+assert.equal(eng9.state.status, 'trading', '帳戶應維持正常交易狀態');
+assert.ok(eng9.getNetAssets() < 0, '帳面總淨資產確實已轉負');
+assert.ok(eng9.getRealizedNetAssets() > 0, '已實現淨資產尚未實現虧損，應仍大於 0');
+
+// 玩家主動賣出實現虧損後 → 已實現淨資產轉負，此時才觸發破產！
+const sell9 = eng9.sellStock('semi', buyShares9);
+assert.equal(sell9.ok, true);
+assert.equal(eng9.state.status, 'bankrupt', '實際賣出實現虧損使已實現淨資產 ≤ 0 時，才應觸發破產');
+console.log('✅ 13. 階段性未實現浮虧不強制破產、實際賣出實現虧損才破產驗證通過');
+
+// 14. 驗證現股持股顯示之淨值與損益（含賣出手續費與 0.3% 證交稅）與賣出預估＆實際賣出完全一致
+const eng10 = new TwStockGameEngine(dataLib);
+eng10.createNewGame();
+eng10.startTradingDay();
+assert.equal(eng10.buyStock('shipping', 3000).ok, true);
+eng10.stepMinutes(15);
+const hv10 = eng10.getHoldingValuation('shipping');
+const sellPrev10 = eng10.calculateSellPreview('shipping', 3000);
+assert.equal(hv10.netProceeds, sellPrev10.netProceeds, '現股持股淨值必須與賣出實收金額完全一致');
+assert.equal(hv10.pnl, sellPrev10.estPnL, '現股持股損益必須與賣出預估損益完全一致');
+const netBeforeSell = eng10.getNetAssets();
+const sellAct10 = eng10.sellStock('shipping', 3000);
+assert.equal(sellAct10.ok, true);
+assert.equal(sellAct10.realized, hv10.pnl, '現股持股顯示損益必須與實際賣出實現損益 1 元不差');
+assert.equal(eng10.getNetAssets(), netBeforeSell, '賣出前後總淨資產應完全一致無落差');
+console.log('✅ 14. 現股持股淨值／損益（含手續費與交易稅）與賣出金額完全一致驗證通過');
+
+console.log('🎉 所有核心規則與數學測試（14/14）全數通過！');

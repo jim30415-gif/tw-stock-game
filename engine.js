@@ -21,7 +21,7 @@ const DAY_TRADE_TAX_RATE = 0.0015; // 現股當沖（做多／放空）證交稅
 const BORROW_SETUP_FEE_RATE = 0.0005; // 券商借券一次手續費 0.05%
 const DAILY_BORROW_FEE_RATE = 0.0002; // 借券日息 0.02%/日
 const SHORT_LEVERAGE_CAP = 3.0; // 當沖／放空總名目市值上限 = 淨資產 × 3
-const LOAN_FORCE_LIQUIDATION_DROP = 0.30; // 借款買進個股下跌達 30% 以上強制平倉
+const LOAN_FORCE_LIQUIDATION_DROP = 0.15; // 借款買進個股下跌達 15% 以上強制平倉
 const RUMOR_TRUE_PROB = 0.80; // 小道消息 80% 真 / 20% 假
 
 // ---------------- 台股升降單位與漲跌停計算 ----------------
@@ -938,7 +938,7 @@ class TwStockGameEngine {
       dayShorts: {}, // stockId -> { shares, avgPrice, proceedsLocked } (免借券當沖空單，13:30 強制回補)
       conditionalOrders: [], // 自動條件單：{ id, stockId, code, name, side, condition, targetPrice, qty, createdAt }
       conditionalOrderCounter: 1,
-      todayForcedLiquidations: [], // 今日借款持股跌破 -30% 強制平倉紀錄
+      todayForcedLiquidations: [], // 今日借款持股跌破 -15% 強制平倉紀錄
       realizedPnL: 0,
       totalInterestPaid: 0,
       totalBrokerFeePaid: 0,
@@ -1064,14 +1064,49 @@ class TwStockGameEngine {
 
   // ---------------- 資產計算與破產檢查 ----------------
 
+  // 計算單一現股持股「立即賣出實收淨值與淨損益」（計入賣出手續費 0.1425% 與證交稅 0.3%，與賣出預估完全一致）
+  getHoldingValuation(stockId) {
+    const pos = this.state.holdings[stockId];
+    if (!pos || pos.shares <= 0) return null;
+    const price = this.state.prices[stockId] || 0;
+    const qty = pos.shares;
+    const subtotal = Math.round(price * qty);
+    const sellFee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
+    const sellTax = Math.round(subtotal * SELL_TAX_RATE);
+    const netProceeds = Math.max(0, subtotal - sellFee - sellTax);
+    const costBasis = pos.avgCost * qty;
+    const pnl = Math.round(netProceeds - costBasis);
+    const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+    return {
+      qty,
+      price,
+      subtotal,
+      sellFee,
+      sellTax,
+      netProceeds,
+      costBasis: Math.round(costBasis),
+      pnl,
+      pnlPct,
+    };
+  }
+
   getPortfolioValue() {
     let val = 0;
-    for (const [stockId, pos] of Object.entries(this.state.holdings)) {
-      if (pos.shares > 0) {
-        val += pos.shares * (this.state.prices[stockId] || 0);
-      }
+    for (const stockId of Object.keys(this.state.holdings || {})) {
+      const hv = this.getHoldingValuation(stockId);
+      if (hv) val += hv.netProceeds;
     }
     return Math.round(val);
+  }
+
+  getHoldingsCostBasis() {
+    let cost = 0;
+    for (const pos of Object.values(this.state.holdings || {})) {
+      if (pos && pos.shares > 0) {
+        cost += pos.shares * pos.avgCost;
+      }
+    }
+    return Math.round(cost);
   }
 
   getDayLongUnrealizedPnL() {
@@ -1147,6 +1182,11 @@ class TwStockGameEngine {
     );
   }
 
+  // 已實現淨資產（不含尚未賣出／尚未強制平倉之階段性浮盈或浮虧）
+  getRealizedNetAssets() {
+    return Math.round(this.state.cash + this.getHoldingsCostBasis() - this.state.debt);
+  }
+
   getShortMarginAvailable() {
     const net = this.getNetAssets();
     if (net <= 0) return 0;
@@ -1165,16 +1205,17 @@ class TwStockGameEngine {
     return DAYS_PER_QUARTER - dayInQ + 1;
   }
 
+  // 僅於已實現淨資產（不含未賣出／未強制平倉之階段性浮虧）<= 0 時才觸發破產
   checkBankruptcy(contextReason) {
     if (this.state.status === 'bankrupt') return true;
-    const net = this.getNetAssets();
-    if (net <= 0) {
+    const realizedNet = this.getRealizedNetAssets();
+    if (realizedNet <= 0) {
       this.state.status = 'bankrupt';
       this.state.bankruptReason =
         contextReason ||
         (this.state.debt > 0
-          ? '高槓桿借貸遭遇市場下跌或利息壓力，總淨資產歸零（或負數），遭強制清算！'
-          : '資產淨值已歸零，無法繼續參與市場交易。');
+          ? '平倉結算、強制平倉或利息扣除後，已實現淨資產歸零（或負數），破產清算！'
+          : '已實現淨資產歸零，無法繼續參與市場交易。');
       return true;
     }
     return false;
@@ -1196,7 +1237,9 @@ class TwStockGameEngine {
 
     for (let m = this.state.minuteIndex + 1; m <= nextMin; m++) {
       this._applyMinuteTick(m);
-      if (this.checkBankruptcy('盤中股價劇烈波動，槓桿持股浮虧導致總淨資產歸零，遭強制平倉！')) {
+      // 階段性帳面浮虧不強制破產；僅在強制平倉或條件賣單實現虧損導致破產時才中止盤中推進
+      if (this.state.status === 'bankrupt') {
+        this.state.minuteIndex = m;
         return { closed: false, bankrupt: true };
       }
     }
@@ -1265,7 +1308,7 @@ class TwStockGameEngine {
       }
     });
 
-    // 1) 檢查「借款買股下跌達 30% 以上強制平倉」
+    // 1) 檢查「借款買股下跌達 15% 以上強制平倉」
     this._checkLoanForcedLiquidations(minuteIdx);
 
     // 2) 檢查並自動執行玩家設定之「條件單（自動買入／賣出）」
@@ -1281,7 +1324,7 @@ class TwStockGameEngine {
     }
   }
 
-  // ---------------- 借款買股下跌 >= 30% 強制平倉機制 ----------------
+  // ---------------- 借款買股下跌 >= 15% 強制平倉機制 ----------------
 
   _checkLoanForcedLiquidations(minuteIdx) {
     if (this.state.status !== 'trading' || this.state.debt <= 0) return;
@@ -1321,7 +1364,7 @@ class TwStockGameEngine {
         }
 
         const dropPctStr = (dropRatio * 100).toFixed(1);
-        const alertMsg = `🚨 強制平倉：【${stock.name}】借款買進部位跌幅達 -${dropPctStr}%（≥30%），已強平 ${liqQty.toLocaleString()} 股 @ ${formatTwsePrice(curPrice)}，優先清償借款 ${formatCurrency(repay)}！`;
+        const alertMsg = `🚨 強制平倉：【${stock.name}】借款買進部位跌幅達 -${dropPctStr}%（≥15%），已強平 ${liqQty.toLocaleString()} 股 @ ${formatTwsePrice(curPrice)}，優先清償借款 ${formatCurrency(repay)}！`;
 
         this.state.tradeLog.unshift({
           time: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth} ${clock}`,
@@ -1361,7 +1404,7 @@ class TwStockGameEngine {
           });
         }
 
-        if (this.checkBankruptcy(`【${stock.name}】借款持股暴跌逾 30% 遭強制平倉後，總淨資產歸零或為負數，破產出場！`)) {
+        if (this.checkBankruptcy(`【${stock.name}】借款持股暴跌逾 15% 遭強制平倉後，已實現淨資產歸零或為負數，破產出場！`)) {
           return;
         }
       }
@@ -1521,7 +1564,7 @@ class TwStockGameEngine {
     const newShares = existing.shares + preview.qty;
     const totalCostBasis = existing.shares * existing.avgCost + preview.total;
 
-    // 若目前背負銀行借款（debt > 0），本次買進之股數列入「借款買進部位」（跌 >= 30% 自動強制平倉）
+    // 若目前背負銀行借款（debt > 0），本次買進之股數列入「借款買進部位」（跌 >= 15% 自動強制平倉）
     let loanShares = existing.loanShares || 0;
     let loanAvgCost = existing.loanAvgCost || 0;
     if (this.state.debt > 0) {
@@ -2018,7 +2061,7 @@ class TwStockGameEngine {
     this.state.cash -= actualPay;
     this.state.debt -= actualPay;
 
-    // 若銀行負債全數清償，解除所有持股之「借款買股 -30% 強制平倉」監控
+    // 若銀行負債全數清償，解除所有持股之「借款買股 -15% 強制平倉」監控
     if (this.state.debt <= 0) {
       Object.values(this.state.holdings || {}).forEach((pos) => {
         if (pos) {
@@ -2036,7 +2079,7 @@ class TwStockGameEngine {
 
   // ---------------- 警察工作系統（一個月 7 萬 = 20 天 × 3,500） ----------------
 
-  // 執勤單一交易日（逐分推進以忠實觸發條件單與 30% 借貸強平；執勤完領日薪 3,500）
+  // 執勤單一交易日（逐分推進以忠實觸發條件單與 15% 借貸強平；執勤完領日薪 3,500）
   workPoliceSingleDay() {
     if (this.state.status === 'bankrupt' || this.state.status === 'annual_settlement') {
       return { ok: false, stopped: true, salaryEarned: 0, events: [] };
@@ -2048,7 +2091,7 @@ class TwStockGameEngine {
       }
     }
 
-    // 執行今日市場逐分演進（期間條件單與借貸 -30% 強平仍會照常生效）
+    // 執行今日市場逐分演進（期間條件單與借貸 -15% 強平仍會照常生效）
     let startMin = this.state.minuteIndex + 1;
     if (this.state.status === 'premarket') {
       this.state.status = 'trading';

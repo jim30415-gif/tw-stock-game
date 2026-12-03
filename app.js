@@ -282,7 +282,7 @@
     lbTab: loadLeaderboardSettings().defaultTab, // 'all' | 'settled' | 'bankrupt'
     selectedStockId: 'semi',
     leftTab: 'all', // 'all' | 'holdings' | 'log'
-    marketViewMode: 'list', // 'list' | 'chart'
+    marketViewMode: 'chart', // 'chart' | 'list'（預設折線圖，想切換列表再自行點選）
     homeTaiexMode: 'intraday', // 'intraday' | 'kline'
     chartTab: 'intraday', // 'intraday' | 'kline'
     ticketMode: 'instant', // 'instant' | 'cond'
@@ -671,8 +671,10 @@
     const dayLongNotional = engine.getTotalDayLongNotional();
     const shortPnL = engine.getShortUnrealizedPnL();
     const shortNotional = engine.getTotalShortNotional();
-    const totalLongCost = Object.values(s.holdings).reduce((acc, p) => acc + p.shares * p.avgCost, 0);
-    const longPnL = Math.round(portVal - totalLongCost);
+    const longPnL = Object.keys(s.holdings || {}).reduce((acc, id) => {
+      const hv = engine.getHoldingValuation(id);
+      return acc + (hv ? hv.pnl : 0);
+    }, 0);
     const totalRetPct = ((net - INITIAL_CASH) / INITIAL_CASH) * 100;
     const estInt = engine.getEstimatedQuarterlyInterest();
     const daysToInt = engine.getDaysUntilQuarterInterest();
@@ -689,14 +691,14 @@
       const dtPnL = dayLongPnL + shortPnL;
       $('stat-holdings-sub').innerHTML = `當沖／空單浮盈 <span class="${twColorClass(dtPnL)} font-semibold">${dtPnL >= 0 ? '+' : ''}${formatCurrency(dtPnL)}</span>`;
     } else if (portVal > 0) {
-      $('stat-holdings-sub').innerHTML = `多頭浮盈 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>`;
+      $('stat-holdings-sub').innerHTML = `多頭淨損益 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>`;
     } else {
       $('stat-holdings-sub').textContent = '目前空手觀望';
     }
 
     $('stat-debt').textContent = formatCurrency(s.debt);
     if (s.debt > 0) {
-      $('stat-debt-sub').textContent = `季息3% ≈ ${formatCurrency(estInt)}（${daysToInt}日後扣・跌30%強平）`;
+      $('stat-debt-sub').textContent = `季息3% ≈ ${formatCurrency(estInt)}（${daysToInt}日後扣・跌15%強平）`;
     } else if (dailyBorrowFee > 0) {
       $('stat-debt-sub').textContent = `每日借券費 ≈ ${formatCurrency(dailyBorrowFee)}`;
     } else {
@@ -706,9 +708,12 @@
     const dangerBanner = $('danger-banner');
     if (dangerBanner) {
       const levNotional = s.debt + shortNotional + dayLongNotional;
-      if (levNotional > 0 && net > 0 && (net < estInt * 1.5 || net < levNotional * 0.14)) {
+      if (net <= 0 && s.status !== 'bankrupt') {
         dangerBanner.classList.remove('hidden');
-        dangerBanner.textContent = `⚠️ 淨值危機警報！目前總淨資產 ${formatCurrency(net)}，請注意槓桿／當沖風險，淨值歸零或負數將立即強制清算！`;
+        dangerBanner.textContent = `⚠️ 階段性帳面淨資產已轉負 (${formatCurrency(net)})！未賣出或未強平前不會強制破產；若賣出實現虧損、借貸持股跌 ≥15% 遭強平或扣息後已實現淨值歸零，將立刻破產！`;
+      } else if (levNotional > 0 && net > 0 && (net < estInt * 1.5 || net < levNotional * 0.14)) {
+        dangerBanner.classList.remove('hidden');
+        dangerBanner.textContent = `⚠️ 淨值危機警報！目前帳面淨資產 ${formatCurrency(net)}，請注意槓桿／當沖與借貸 -15% 強制平倉風險！`;
       } else {
         dangerBanner.classList.add('hidden');
       }
@@ -878,8 +883,9 @@
       const parts = [];
       const pos = s.holdings[stId];
       if (pos && pos.shares > 0) {
-        const pnlPct = ((price - pos.avgCost) / pos.avgCost) * 100;
-        parts.push(`<span class="text-xs font-semibold tabular-nums ${twColorClass(pnlPct)}">多 ${fmtLots(pos.shares)} (${formatPct(pnlPct)})</span>`);
+        const hv = engine.getHoldingValuation(stId);
+        const pnlPct = hv ? hv.pnlPct : 0;
+        parts.push(`<span class="text-xs font-semibold tabular-nums ${twColorClass(hv ? hv.pnl : 0)}">多 ${fmtLots(pos.shares)} (${formatPct(pnlPct)})</span>`);
         if (pos.loanShares > 0 && s.debt > 0 && pos.loanAvgCost > 0) {
           const liqPrice = pos.loanAvgCost * (1 - LOAN_FORCE_LIQUIDATION_DROP);
           parts.push(`<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-semibold tabular-nums">⚠️強平 ${formatTwsePrice(liqPrice)}</span>`);
@@ -1036,7 +1042,20 @@
       else clockEl.textContent = '13:30 收盤';
     }
     const pBtn = $('btn-stock-pause');
-    if (pBtn) pBtn.textContent = ui.paused ? '▶' : '⏸';
+    if (pBtn) {
+      pBtn.textContent = ui.paused ? '▶' : '⏸';
+      pBtn.className = ui.paused
+        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+    }
+    [1, 3, 10].forEach((spd) => {
+      const btn = $(`btn-stock-speed-${spd}`);
+      if (!btn) return;
+      const active = !ui.paused && ui.speed === spd;
+      btn.className = active
+        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+    });
   }
 
   function renderStockDetail() {
@@ -1142,17 +1161,23 @@
 
     let longCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">現股多頭持股</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">尚無持股</div></div>`;
     if (longPos && longPos.shares > 0) {
-      const pnl = Math.round(longPos.shares * (price - longPos.avgCost));
-      const pnlPct = ((price - longPos.avgCost) / longPos.avgCost) * 100;
+      const hv = engine.getHoldingValuation(stId);
+      const pnl = hv ? hv.pnl : 0;
+      const pnlPct = hv ? hv.pnlPct : 0;
+      const netVal = hv ? hv.netProceeds : 0;
       const hasLoanRisk = longPos.loanShares > 0 && s.debt > 0 && longPos.loanAvgCost > 0;
       const liqPrice = hasLoanRisk ? longPos.loanAvgCost * (1 - LOAN_FORCE_LIQUIDATION_DROP) : 0;
       longCard = `
         <div class="p-3 rounded-xl bg-[var(--card)] border ${hasLoanRisk ? 'border-amber-500/50' : 'border-[var(--border)]'} text-xs flex flex-col justify-center gap-0.5">
-          <div class="text-[var(--muted-foreground)]">現股持股・均價 ${formatTwsePrice(longPos.avgCost)}</div>
-          <div class="font-extrabold font-mono">${longPos.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)} / ${formatPct(pnlPct)})</span></div>
+          <div class="flex items-center justify-between gap-1 text-[var(--muted-foreground)]">
+            <span>現股持股・均價 ${formatTwsePrice(longPos.avgCost)}</span>
+            <span class="text-[11px] opacity-80">已計賣出稅費</span>
+          </div>
+          <div class="font-extrabold font-mono">${longPos.shares.toLocaleString()} 股・淨值 ${formatCurrency(netVal)}</div>
+          <div class="font-extrabold font-mono ${twColorClass(pnl)}">${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)} (${formatPct(pnlPct)})</div>
           ${
             hasLoanRisk
-              ? `<div class="text-[11px] font-semibold text-amber-500 mt-0.5">⚠️ 借貸部位 ${longPos.loanShares.toLocaleString()} 股・強平價 ${formatTwsePrice(liqPrice)} (-30%)</div>`
+              ? `<div class="text-[11px] font-semibold text-amber-500 mt-0.5">⚠️ 借貸部位 ${longPos.loanShares.toLocaleString()} 股・強平價 ${formatTwsePrice(liqPrice)} (-15%)</div>`
               : ''
           }
         </div>`;
@@ -1497,7 +1522,7 @@
     const availMargin = engine.getShortMarginAvailable();
 
     if (ui.orderSide === 'buy') {
-      const debtWarn = s.debt > 0 ? '⚠️ 目前有銀行借款，買進後該股跌 ≥30% 將強制平倉' : '現股買進做多';
+      const debtWarn = s.debt > 0 ? '⚠️ 目前有銀行借款，買進後該股跌 ≥15% 將強制平倉' : '現股買進做多';
       bannerEl.innerHTML = `<span>可用現金：<strong class="font-mono">${formatCurrency(s.cash)}</strong></span><span class="${s.debt > 0 ? 'text-amber-500 font-semibold' : 'text-[var(--muted-foreground)]'}">${debtWarn}</span>`;
     } else if (ui.orderSide === 'sell') {
       const held = s.holdings[st.id] ? s.holdings[st.id].shares : 0;
@@ -1633,50 +1658,109 @@
     else if (ui.activeModal === 'import_friend') renderImportFriendModal(content);
   }
 
-  // 進遊戲後、第一天開盤前的規則與早報閱讀說明（原本早報裡的 💡 提示移到這裡！）
+  // 進遊戲後、第一天開盤前的規則與盤面說明（四大獨立醒目區塊）
   function renderGuideModal(container) {
     const isStart = engine.state.totalDaysElapsed === 0 && engine.state.status === 'premarket';
     container.innerHTML = `
-      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
-        <div class="border-b border-[var(--border)] pb-3 flex items-center justify-between gap-2">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="border-b border-[var(--border)] pb-3.5 flex items-center justify-between gap-2">
           <div>
-            <div class="text-xs text-[var(--muted-foreground)]">開市前必讀交易須知</div>
-            <h2 class="text-xl font-black mt-0.5">📋 遊戲規則與盤面說明</h2>
+            <div class="text-xs font-semibold text-[var(--muted-foreground)] tracking-wide">開市前必讀指南</div>
+            <h2 class="text-xl sm:text-2xl font-black mt-0.5">📋 《少年股神》遊戲介紹</h2>
           </div>
-          ${!isStart ? `<button id="btn-guide-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>` : ''}
+          ${!isStart ? `<button id="btn-guide-close" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85">關閉</button>` : ''}
         </div>
 
-        <!-- 移自早報的 💡 閱讀須知提示 -->
-        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-amber-500/40 text-xs leading-relaxed flex gap-2.5">
-          <span class="text-base shrink-0">💡</span>
-          <div>
-            <div class="font-extrabold mb-0.5">財經早報與盤後快報閱讀須知</div>
-            <div class="text-[var(--muted-foreground)]">
-              每日盤前發行的早報所載皆為<strong>真實資訊</strong>，但未必涵蓋市場全貌（如隔日沖分點、毛利雜音或隱性低接買盤），股市並不一定順著早報明面方向走。請務必搭配盤面籌碼、小道消息與盤後新聞報導自行判讀！
+        <!-- 區塊 1：交易時間 -->
+        <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-sky-500/45 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-base sm:text-lg font-black text-sky-400 flex items-center gap-2">
+              <span class="text-xl">⏱️</span>
+              <span>一、交易時間與週期</span>
+            </h3>
+            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-400/30">可調 1x / 3x / 10x 倍速</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div class="p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <div class="text-base sm:text-lg font-black font-mono text-sky-300">5 分鐘</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5 whitespace-nowrap">每日交易</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <div class="text-base sm:text-lg font-black font-mono text-sky-300">20 天</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5 whitespace-nowrap">為一個月</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <div class="text-base sm:text-lg font-black font-mono text-sky-300">3 個月</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5 whitespace-nowrap">為一季</div>
             </div>
           </div>
-        </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            每日模擬台股 09:00–13:30，限時 <strong class="text-[var(--foreground)]">5 分鐘</strong>（大盤頁與個股頁皆可隨時暫停或調整時間倍率）；每 <strong class="text-[var(--foreground)]">20 天為一個月</strong>、每 <strong class="text-[var(--foreground)]">3 個月為一季</strong>，滿一年（4 季）結算成績後可繼續挑戰下一年。
+          </p>
+        </section>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
-            <div class="font-bold">⏱️ 交易節奏與年度結算</div>
-            <div class="text-[var(--muted-foreground)]">每日交易 5 分鐘（可倍速／收盤），20 日為 1 月、3 月為 1 季，滿 1 年（4 季）結算年度績效並可持續挑戰下一年。</div>
+        <!-- 區塊 2：財經早報（獨立介紹） -->
+        <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-amber-500/45 space-y-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-base sm:text-lg font-black text-amber-400 flex items-center gap-2">
+              <span class="text-xl">📰</span>
+              <span>二、財經早報</span>
+            </h3>
+            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-400/30">每日 08:30 盤前發行</span>
           </div>
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
-            <div class="font-bold">📊 當沖做多／放空 ＆ 自動條件單</div>
-            <div class="text-[var(--muted-foreground)]">支援<strong>當沖做多與放空</strong>（稅減半 0.15%，13:30 未平自動沖銷）、留倉借券放空，並可掛<strong>自動條件單</strong>到價買賣。</div>
-          </div>
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
-            <div class="font-bold">🏦 借貸強平規則 ＆ 警察／線報</div>
-            <div class="text-[var(--muted-foreground)]">銀行可無上限借款（季利率 3%），但<strong>借款買進之個股跌 ≥30% 將強制平倉</strong>；亦可當警察領月薪 7 萬、參考 80/20 小道消息。</div>
-          </div>
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1">
-            <div class="font-bold">📱 介面操作手勢與續玩</div>
-            <div class="text-[var(--muted-foreground)]">12 支股票可切換「列表／折線圖」；進個股頁後<strong>往右滑動</strong>返回。中途退出會自動保存進度，回主頁點「開市」即可續玩！</div>
-          </div>
-        </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            每天開盤前都會收到當日財經早報。早報所載內容<strong class="text-[var(--foreground)]">本身不會造假</strong>，但可能會<strong class="text-amber-300">隱瞞關鍵資訊</strong>（例如隔日沖分點出貨、毛利雜音或暗中低接買盤），因此<strong class="text-[var(--foreground)]">股市並不一定會照著早報明面上的方向走</strong>，請務必搭配籌碼與即時走勢自行判讀。
+          </p>
+        </section>
 
-        <button id="btn-guide-ok" class="w-full py-3 rounded-xl text-sm font-extrabold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">
+        <!-- 區塊 3：小道消息（與早報完全分開獨立介紹） -->
+        <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-violet-500/45 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-base sm:text-lg font-black text-violet-400 flex items-center gap-2">
+              <span class="text-xl">🤫</span>
+              <span>三、小道消息</span>
+            </h3>
+            <div class="flex items-center gap-1.5">
+              <span class="px-2.5 py-1 rounded-full text-xs font-extrabold tw-up-bg">80% 為真</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-extrabold tw-down-bg">20% 為假</span>
+            </div>
+          </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            與每日早報完全分開運作！你在<strong class="text-[var(--foreground)]">每個月與每一季</strong>都會收到針對「下個月」與「下一季」市場脈動的私密線報——其中 <strong class="text-rose-400">80% 是真的</strong>、<strong class="text-emerald-400">20% 是假的</strong>，善用真偽比例與盤面走勢交叉驗證，才能精準抓到波段行情。
+          </p>
+        </section>
+
+        <!-- 區塊 4：核心玩法 -->
+        <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-emerald-500/45 space-y-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-base sm:text-lg font-black text-emerald-400 flex items-center gap-2">
+              <span class="text-xl">🎮</span>
+              <span>四、遊戲玩法與生存規則</span>
+            </h3>
+            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">起始資金 $100 萬</span>
+          </div>
+
+          <div class="space-y-2 text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <strong class="text-[var(--foreground)]">📈 現股買賣 ＆ 自動條件單：</strong>
+              可自由買賣 12 檔產業代表股並設定到價自動買賣條件單；主畫面預設為<strong>折線圖</strong>，想切回列表隨時可切，點進個股頁後往右滑動返回。
+            </div>
+            <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <strong class="text-[var(--foreground)]">⚡ 融資、融券與當沖：</strong>
+              可向 NPC 銀行無上限融資借款（季利率 3%，但<strong>借款買進之個股跌 ≥15% 將強制平倉</strong>）；亦可透過 NPC 券商進行<strong>當沖做多／放空</strong>（免借券、證交稅減半 0.15%，13:30 自動平倉）與<strong>借券放空</strong>留倉過夜。
+              <div class="text-xs text-sky-300 mt-1">※ 尚未賣出或未達強制平倉前的階段性浮虧不會強制破產；僅於實際平倉、強平或扣息後已實現淨資產歸零或為負數才破產。</div>
+            </div>
+            <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/35">
+              <strong class="text-[var(--foreground)]">👮 老實工作賺錢（當警察）：</strong>
+              不想在股海衝浪也能去當警察領薪水（月薪 7 萬／日薪 3,500），但<strong class="text-[var(--foreground)]">選擇工作後該天會直接跳過、無法進行交易</strong>。
+              <div class="mt-1.5 inline-block px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold">
+                💬 備註：老實賺錢很枯燥吧
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <button id="btn-guide-ok" class="w-full py-3.5 rounded-xl text-sm sm:text-base font-extrabold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">
           ${isStart ? '明白了！領取第 1 天盤前財經早報 📰' : '關閉返回遊戲'}
         </button>
       </div>`;
@@ -1833,7 +1917,7 @@
         ${
           d.forcedLiquidations && d.forcedLiquidations.length > 0
             ? `<div class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/45 text-xs space-y-1">
-                <div class="font-bold text-rose-500">🚨 盤中借款持股強制平倉紀錄（跌幅 ≥ 30%）</div>
+                <div class="font-bold text-rose-500">🚨 盤中借款持股強制平倉紀錄（跌幅 ≥ 15%）</div>
                 ${d.forcedLiquidations
                   .map(
                     (f) =>
@@ -2164,13 +2248,13 @@
         <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 class="text-lg font-extrabold">🏦 富貴商銀・NPC 無上限放款部</h2>
-            <div class="text-xs text-[var(--muted-foreground)]">無額度上限・固定季利率 <strong>0.03 (3%/季)</strong>・借款買股跌 ≥30% 強制平倉</div>
+            <div class="text-xs text-[var(--muted-foreground)]">無額度上限・固定季利率 <strong>0.03 (3%/季)</strong>・借款買股跌 ≥15% 強制平倉</div>
           </div>
           <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
         </div>
 
         <div class="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-500 leading-relaxed">
-          ⚠️ <strong>借貸風控條款</strong>：凡有銀行借款期間買進之個股，自借貸買入均價下跌達 <strong>30% 以上</strong>將自動強制平倉並優先償還本行借款；清償全數借款後即解除強平監控。
+          ⚠️ <strong>借貸風控條款</strong>：凡有銀行借款期間買進之個股，自借貸買入均價下跌達 <strong>15% 以上</strong>將自動強制平倉並優先償還本行借款；清償全數借款後即解除強平監控。
         </div>
 
         <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
@@ -3289,12 +3373,16 @@
     $('btn-pause').addEventListener('click', togglePause);
     $('btn-stock-pause').addEventListener('click', togglePause);
 
+    const setSpeed = (spd) => {
+      ui.speed = spd;
+      ui.paused = false;
+      renderTopBar();
+      renderStockTopClock();
+    };
     [1, 3, 10].forEach((spd) => {
-      $(`btn-speed-${spd}`).addEventListener('click', () => {
-        ui.speed = spd;
-        ui.paused = false;
-        renderTopBar();
-      });
+      $(`btn-speed-${spd}`).addEventListener('click', () => setSpeed(spd));
+      const stockSpdBtn = $(`btn-stock-speed-${spd}`);
+      if (stockSpdBtn) stockSpdBtn.addEventListener('click', () => setSpeed(spd));
     });
 
     $('btn-skip-close').addEventListener('click', () => {

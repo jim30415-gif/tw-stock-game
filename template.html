@@ -500,7 +500,7 @@
       <!-- 資產總覽 4 格條 -->
       <section class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
-          <div class="text-xs text-[var(--muted-foreground)]">總淨資產 (歸零破產)</div>
+          <div class="text-xs text-[var(--muted-foreground)]">總淨資產 (已實現歸零破產)</div>
           <div id="stat-net" class="text-base sm:text-lg font-black font-mono tabular-nums mt-0.5">$1,000,000</div>
           <div id="stat-net-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">累計 0.00%</div>
         </div>
@@ -510,7 +510,7 @@
           <div id="stat-cash-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">可隨時下單或還款</div>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
-          <div class="text-xs text-[var(--muted-foreground)]">多頭市值 / 空單損益</div>
+          <div class="text-xs text-[var(--muted-foreground)]">多頭淨值 / 空單損益</div>
           <div id="stat-holdings" class="text-base sm:text-lg font-extrabold font-mono tabular-nums mt-0.5">$0</div>
           <div id="stat-holdings-sub" class="text-xs text-[var(--muted-foreground)] mt-0.5">目前空手觀望</div>
         </div>
@@ -540,7 +540,7 @@
         </div>
       </section>
 
-      <!-- 12 支上市股票區（支援「列表模式」⇄「折線圖卡片模式」切換！） -->
+      <!-- 12 支上市股票區（預設「折線圖卡片模式」，可自由切換至「列表模式」！） -->
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl overflow-hidden">
         <div class="px-3 py-2.5 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
@@ -549,16 +549,16 @@
             <button id="tab-left-log" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]">成交紀錄</button>
           </div>
 
-          <!-- 觀看模式切換按鈕：列表 vs 折線圖！ -->
+          <!-- 觀看模式切換按鈕：預設折線圖，可自由切換回列表 -->
           <div class="flex items-center gap-1 bg-[var(--background)] border border-[var(--border)] rounded-xl p-1">
-            <button id="btn-view-list" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition">📋 列表</button>
-            <button id="btn-view-chart" class="px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">📈 折線圖</button>
+            <button id="btn-view-list" class="px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">📋 列表</button>
+            <button id="btn-view-chart" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition">📈 折線圖</button>
           </div>
         </div>
 
         <div class="px-3 py-1.5 text-xs text-[var(--muted-foreground)] border-b border-[var(--card-border)] flex items-center justify-between">
           <span>點擊任一個股進入獨立交易頁面（支援現股買賣、當沖做多／放空、借券放空與自動條件單）</span>
-          <span id="view-mode-hint" class="hidden sm:inline">目前：清單報價</span>
+          <span id="view-mode-hint" class="hidden sm:inline">目前：12 檔即時折線圖</span>
         </div>
 
         <div id="market-stocks-container" class="p-0"></div>
@@ -574,21 +574,32 @@
         ← 放開返回大盤
       </div>
 
-      <!-- 獨立頁頂部返回與盤中時間列 -->
-      <div class="sticky top-0 z-20 bg-[var(--card)]/95 backdrop-blur border border-[var(--border)] rounded-2xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <button id="btn-stock-back" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 flex items-center gap-1">
-            <span>←</span>
-            <span>返回大盤與 12 檔</span>
-          </button>
-          <span class="text-xs text-[var(--muted-foreground)] hidden sm:inline">（亦可往右滑動返回）</span>
+      <!-- 獨立頁頂部返回與盤中時間／倍率列 -->
+      <div class="sticky top-0 z-20 bg-[var(--card)]/95 backdrop-blur border border-[var(--border)] rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
+          <div class="flex items-center gap-2">
+            <button id="btn-stock-back" class="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 flex items-center gap-1 whitespace-nowrap">
+              <span>←</span>
+              <span>返回<span class="hidden sm:inline">大盤與 12 檔</span></span>
+            </button>
+            <span class="text-xs text-[var(--muted-foreground)] hidden md:inline">（亦可往右滑動返回）</span>
+          </div>
+          <div class="flex items-center gap-1.5 sm:hidden">
+            <button id="btn-stock-broker-m" onclick="document.getElementById('btn-stock-broker').click()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
+            <button id="btn-stock-bank-m" onclick="document.getElementById('btn-stock-bank').click()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+          </div>
         </div>
 
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <span id="stock-top-clock" class="font-mono font-bold text-xs px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums">09:00・05:00</span>
-          <button id="btn-stock-pause" class="px-2 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)]">⏸</button>
-          <button id="btn-stock-broker" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
-          <button id="btn-stock-bank" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+        <div class="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto flex-wrap">
+          <span id="stock-top-clock" class="font-mono font-bold text-xs px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums whitespace-nowrap">09:00・05:00</span>
+          <div class="flex items-center gap-1">
+            <button id="btn-stock-pause" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">⏸</button>
+            <button id="btn-stock-speed-1" class="px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
+            <button id="btn-stock-speed-3" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">3x</button>
+            <button id="btn-stock-speed-10" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">10x</button>
+          </div>
+          <button id="btn-stock-broker" class="hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
+          <button id="btn-stock-bank" class="hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
         </div>
       </div>
 

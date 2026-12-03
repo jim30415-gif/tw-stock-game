@@ -19,6 +19,10 @@
     RUMOR_SOURCES,
     POLICE_VIGNETTES,
     DEFAULT_FRIEND_RECORDS,
+    BANK_POLICY_EVENTS,
+    BROKER_POLICY_EVENTS,
+    REAL_ESTATE_CATALOG,
+    REAL_ESTATE_EVENTS,
     getInvestorRank,
   };
 
@@ -114,29 +118,33 @@
     return profiles[email] || { email, name: email.split('@')[0], seenGuide: false };
   }
 
-  function getSaveKeyForCurrentUser() {
+  function getSaveKeyForCurrentUser(modeOverride) {
     const email = getActiveEmail();
-    return LS_SAVE_PREFIX + (email ? email.toLowerCase() : 'guest');
+    const base = email ? email.toLowerCase() : 'guest';
+    const mode = modeOverride || (typeof ui !== 'undefined' && ui.selectedMode ? ui.selectedMode : 'normal');
+    return mode === 'leek' ? `${LS_SAVE_PREFIX}${base}_leek` : `${LS_SAVE_PREFIX}${base}`;
   }
 
   function saveGame(force = false) {
     if (!engine.state) return;
     if (!force && !ui.sessionActive) return;
-    safeSetLS(getSaveKeyForCurrentUser(), engine.exportSaveData());
+    const mode = engine.state.gameMode || ui.selectedMode || 'normal';
+    safeSetLS(getSaveKeyForCurrentUser(mode), engine.exportSaveData());
   }
 
-  function hasSavedGame() {
-    return Boolean(safeGetLS(getSaveKeyForCurrentUser()));
+  function hasSavedGame(modeOverride) {
+    return Boolean(safeGetLS(getSaveKeyForCurrentUser(modeOverride)));
   }
 
-  function peekSavedGameSummary() {
-    const raw = safeGetLS(getSaveKeyForCurrentUser());
+  function peekSavedGameSummary(modeOverride) {
+    const raw = safeGetLS(getSaveKeyForCurrentUser(modeOverride));
     if (!raw) return null;
     try {
       const p = JSON.parse(raw);
       if (!p || !p.year) return null;
       const clock = p.status === 'premarket' ? '08:30 盤前' : p.status === 'postmarket' ? '13:30 盤後' : formatMinuteToClock(p.minuteIndex || 0);
       return {
+        mode: p.gameMode === 'leek' ? 'leek' : 'normal',
         dateLabel: `第 ${p.year} 年 Q${p.quarter}・第 ${p.monthInQuarter} 月・第 ${p.dayInMonth} 日`,
         clock,
         cash: p.cash || 0,
@@ -148,8 +156,8 @@
     }
   }
 
-  function clearSavedGame() {
-    safeRemoveLS(getSaveKeyForCurrentUser());
+  function clearSavedGame(modeOverride) {
+    safeRemoveLS(getSaveKeyForCurrentUser(modeOverride));
   }
 
   const LS_LB_SETTINGS = 'tw_blind_stock_lb_settings_v2';
@@ -277,11 +285,12 @@
 
   const ui = {
     screen: 'landing', // 'landing' | 'game'
+    selectedMode: 'normal', // 'normal' | 'leek'（一般模式 | 韭留美模式）
     sessionActive: false, // 避免首頁尚未載入存檔時覆寫掉原本存檔
     gameView: 'market', // 'market' | 'stock'
     lbTab: loadLeaderboardSettings().defaultTab, // 'all' | 'settled' | 'bankrupt'
     selectedStockId: 'semi',
-    leftTab: 'all', // 'all' | 'holdings' | 'log'
+    leftTab: 'all', // 'all' | 'stocks' | 'macro' | 'holdings' | 'log'
     marketViewMode: 'chart', // 'chart' | 'list'（預設折線圖，想切換列表再自行點選）
     homeTaiexMode: 'intraday', // 'intraday' | 'kline'
     chartTab: 'intraday', // 'intraday' | 'kline'
@@ -294,9 +303,10 @@
     condUnit: 'lot', // 'lot' | 'odd'
     condQty: 1,
     condPrice: '',
+    brokerLotsDraft: {}, // stockId -> 整張借券張數草稿（僅限整張）
     speed: 1,
     paused: false,
-    activeModal: null, // null | 'confirm_reset' | 'landing_menu' | 'friends' | 'guide' | 'paper' | 'debrief' | 'rumors' | 'broker' | 'bank' | 'police' | 'annual' | 'bankrupt' | 'share_code' | 'import_friend'
+    activeModal: null, // null | 'confirm_reset' | 'landing_menu' | 'friends' | 'guide' | 'paper' | 'debrief' | 'rumors' | 'broker' | 'bank' | 'realestate' | 'police' | 'annual' | 'bankrupt' | 'share_code' | 'import_friend'
     hoverIndex: null,
     toastTimer: null,
     policeWorking: false,
@@ -311,7 +321,8 @@
   let lastFrameTs = null;
   let rafLoopId = null;
   let lastOrderBookMinute = -1;
-  let cachedOrderBook = { bids: [], asks: [] };
+  let lastOrderBookLockKey = '';
+  let cachedOrderBook = { bids: [], asks: [], lockState: null, lockLots: 0 };
   let autoSaveMinCounter = 0;
 
   const $ = (id) => document.getElementById(id);
@@ -466,10 +477,31 @@
     renderAll();
   }
 
+  function syncLandingModeSelector() {
+    const normBtn = $('btn-mode-normal');
+    const leekBtn = $('btn-mode-leek');
+    const hintEl = $('landing-mode-hint');
+    const isLeek = ui.selectedMode === 'leek';
+    if (normBtn) {
+      normBtn.classList.toggle('is-active', !isLeek);
+      normBtn.setAttribute('aria-selected', String(!isLeek));
+    }
+    if (leekBtn) {
+      leekBtn.classList.toggle('is-active', isLeek);
+      leekBtn.setAttribute('aria-selected', String(isLeek));
+    }
+    if (hintEl) {
+      hintEl.textContent = isLeek
+        ? '特殊模式・銀行借錢與券商借券皆無額度上限'
+        : '標準制度・銀行額度 5x（依隨機政策浮動）';
+    }
+  }
+
   function syncLandingResetButton() {
+    syncLandingModeSelector();
     const resetBtn = $('btn-landing-reset');
     const openBtn = $('btn-landing-open-market');
-    const hasSave = hasSavedGame();
+    const hasSave = hasSavedGame(ui.selectedMode);
     if (resetBtn) {
       resetBtn.classList.toggle('hidden', !hasSave);
     }
@@ -552,13 +584,17 @@
   }
 
   function enterGameFromLanding(forceNew = false) {
+    const mode = ui.selectedMode === 'leek' ? 'leek' : 'normal';
     let loaded = false;
-    if (!forceNew && hasSavedGame()) {
-      loaded = engine.importSaveData(safeGetLS(getSaveKeyForCurrentUser()));
+    if (!forceNew && hasSavedGame(mode)) {
+      loaded = engine.importSaveData(safeGetLS(getSaveKeyForCurrentUser(mode)));
+      if (loaded && engine.state.gameMode !== mode) {
+        engine.state.gameMode = mode;
+      }
     }
     ui.sessionActive = true;
     if (!loaded) {
-      engine.createNewGame();
+      engine.createNewGame({ mode });
       saveGame(true);
     }
 
@@ -592,37 +628,42 @@
     $('top-date').textContent = `第 ${s.year} 年 Q${s.quarter}・第 ${s.monthInQuarter} 月・第 ${s.dayInMonth}/${TRADING_DAYS_PER_MONTH} 日`;
     $('top-account-pill').textContent = profile ? `📧 ${profile.name} (${profile.email})` : '👤 訪客模式（可回首頁綁定 Gmail）';
 
+    const modeBadge = $('top-mode-badge');
+    if (modeBadge) {
+      modeBadge.classList.toggle('hidden', s.gameMode !== 'leek');
+    }
+
     const clockEl = $('top-clock');
     const countdownEl = $('top-countdown');
     const statusPill = $('top-status-pill');
 
     if (s.status === 'premarket') {
       clockEl.textContent = '08:30';
-      countdownEl.textContent = '05:00';
+      countdownEl.textContent = '剩餘 05:00';
       statusPill.textContent = '盤前準備';
-      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--foreground)]';
+      statusPill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--secondary)] text-[var(--foreground)]';
     } else if (s.status === 'trading') {
       clockEl.textContent = formatMinuteToClock(s.minuteIndex);
-      countdownEl.textContent = formatRemainingCountdown();
+      countdownEl.textContent = `剩餘 ${formatRemainingCountdown()}`;
       statusPill.textContent = ui.paused ? '已暫停' : '盤中交易';
       statusPill.className = ui.paused
-        ? 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]'
-        : 'px-2 py-0.5 rounded-full text-xs font-semibold tw-up-bg';
+        ? 'px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--secondary)] text-[var(--muted-foreground)]'
+        : 'px-2.5 py-1 rounded-full text-xs font-bold tw-up-bg';
     } else if (s.status === 'postmarket') {
       clockEl.textContent = '13:30';
-      countdownEl.textContent = '收盤';
+      countdownEl.textContent = '已收盤';
       statusPill.textContent = '盤後';
-      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]';
+      statusPill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--secondary)] text-[var(--muted-foreground)]';
     } else if (s.status === 'annual_settlement') {
       clockEl.textContent = '年結';
       countdownEl.textContent = `Y${s.year}完`;
       statusPill.textContent = '年度結算';
-      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]';
+      statusPill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]';
     } else {
       clockEl.textContent = '清算';
       countdownEl.textContent = '破產';
       statusPill.textContent = '遊戲結束';
-      statusPill.className = 'px-2 py-0.5 rounded-full text-xs font-semibold tw-down-bg';
+      statusPill.className = 'px-2.5 py-1 rounded-full text-xs font-bold tw-down-bg';
     }
 
     [1, 3, 10].forEach((spd) => {
@@ -630,17 +671,18 @@
       if (!btn) return;
       const active = !ui.paused && ui.speed === spd;
       btn.className = active
-        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
-        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+        ? 'px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+        : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
     });
     const pauseBtn = $('btn-pause');
     if (pauseBtn) {
       pauseBtn.textContent = ui.paused ? '▶' : '⏸';
       pauseBtn.className = ui.paused
-        ? 'px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
-        : 'px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)]';
+        ? 'px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)]';
     }
 
+    // 更新 6 大加高 NPC 卡片即時徽章與動態副標題
     const badge = $('rumor-badge');
     if (badge) {
       if (s.unreadRumors > 0) {
@@ -650,23 +692,94 @@
         badge.classList.add('hidden');
       }
     }
+    const subPaper = $('npc-sub-paper');
+    if (subPaper && s.morningPaper) {
+      subPaper.textContent = s.morningPaper.source || '今日焦點與產業脈動';
+    }
+    const subRumors = $('npc-sub-rumors');
+    if (subRumors) {
+      subRumors.textContent = s.unreadRumors > 0 ? `${s.unreadRumors} 則未讀新情報！` : '每月・每季神秘線報';
+    }
 
+    const ratePctStr = `${(engine.getCurrentLoanRate() * 100).toFixed(1).replace(/\.0$/, '')}%`;
     const bankDot = $('bank-debt-dot');
-    if (bankDot) bankDot.classList.toggle('hidden', s.debt <= 0);
+    if (bankDot) bankDot.classList.toggle('hidden', s.debt <= 0 && (!s.bankPolicy || s.bankPolicy.code === 'normal'));
+    const subBank = $('npc-sub-bank');
+    if (subBank) {
+      const capLabel = engine.isUnlimitedMode() ? '無上限' : `上限 ${engine.getCurrentLoanCapMult()}x`;
+      subBank.textContent = `${capLabel}・季息 ${ratePctStr}`;
+    }
 
     const hasBrokerActivity =
       Object.keys(s.borrowedPool || {}).length > 0 ||
       Object.keys(s.borrowShorts || {}).length > 0 ||
       Object.keys(s.dayShorts || {}).length > 0 ||
-      Object.keys(s.dayLongs || {}).length > 0;
+      Object.keys(s.dayLongs || {}).length > 0 ||
+      (s.brokerPolicy && s.brokerPolicy.code !== 'normal');
     const brokerDot = $('broker-active-dot');
     if (brokerDot) brokerDot.classList.toggle('hidden', !hasBrokerActivity);
+    const subBroker = $('npc-sub-broker');
+    if (subBroker) {
+      const bCapLabel = engine.isUnlimitedMode() ? '無上限' : `${engine.getCurrentBrokerCapMult()}x`;
+      const feeNote =
+        engine.getCurrentBrokerFeeMult() < 0.99
+          ? '・費5折'
+          : engine.getCurrentBrokerFeeMult() > 1.01
+          ? '・費調升'
+          : '';
+      subBroker.textContent = `整張借券・${bCapLabel}${feeNote}`;
+    }
+
+    const reOwnedCount = (s.realEstateOwned || []).length;
+    const reBadge = $('re-owned-badge');
+    if (reBadge) {
+      reBadge.textContent = `${reOwnedCount} 戶`;
+      reBadge.classList.toggle('hidden', reOwnedCount <= 0);
+    }
+    const subRe = $('npc-sub-realestate');
+    if (subRe) {
+      const hpiStr = (s.housePriceIndex || 100).toFixed(1);
+      const evHint = s.housingEvent ? (s.housingEvent.tone === 'up' ? '・🔥多頭' : '・❄️管制') : '・成屋/預售';
+      subRe.textContent = `房價 ${hpiStr}${evHint}`;
+    }
+
+    const subPolice = $('npc-sub-police');
+    if (subPolice) {
+      subPolice.textContent = s.policeDaysWorked > 0 ? `已執勤 ${s.policeDaysWorked} 日・領 ${formatCurrency(s.totalPoliceIncome)}` : '跳過看盤・穩領薪資';
+    }
+
+    // 渲染銀行／券商／房市即時政策事件公告條
+    const policyEl = $('policy-event-banner');
+    if (policyEl) {
+      const banners = [];
+      if (s.bankPolicy && s.bankPolicy.code !== 'normal' && s.bankPolicy.banner) {
+        const cls = s.bankPolicy.tone === 'up' ? 'bg-rose-500/12 border-rose-500/40 text-rose-300' : 'bg-emerald-500/12 border-emerald-500/40 text-emerald-300';
+        banners.push(`<div class="px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 flex-wrap ${cls}"><span>${s.bankPolicy.banner}</span><span class="font-mono shrink-0 opacity-90">剩 ${s.bankPolicy.daysLeft} 交易日</span></div>`);
+      }
+      if (s.brokerPolicy && s.brokerPolicy.code !== 'normal' && s.brokerPolicy.banner) {
+        const cls = s.brokerPolicy.tone === 'up' ? 'bg-sky-500/12 border-sky-500/40 text-sky-300' : 'bg-amber-500/12 border-amber-500/40 text-amber-300';
+        banners.push(`<div class="px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 flex-wrap ${cls}"><span>${s.brokerPolicy.banner}</span><span class="font-mono shrink-0 opacity-90">剩 ${s.brokerPolicy.daysLeft} 交易日</span></div>`);
+      }
+      if (s.housingEvent) {
+        const cls = s.housingEvent.tone === 'up' ? 'bg-rose-500/10 border-rose-500/35 text-rose-300' : 'bg-amber-500/10 border-amber-500/35 text-amber-300';
+        banners.push(`<div class="px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 flex-wrap ${cls}"><span>${s.housingEvent.title} — ${s.housingEvent.desc}</span><span class="font-mono shrink-0 opacity-90">剩 ${s.housingEvent.daysLeft} 交易日</span></div>`);
+      }
+      if (banners.length > 0) {
+        policyEl.classList.remove('hidden');
+        policyEl.innerHTML = banners.join('');
+      } else {
+        policyEl.classList.add('hidden');
+        policyEl.innerHTML = '';
+      }
+    }
   }
 
   function renderPortfolioRibbon() {
     const s = engine.state;
     const net = engine.getNetAssets();
     const portVal = engine.getPortfolioValue();
+    const reVal = engine.getTotalRealEstateNetValue();
+    const reCount = (s.realEstateOwned || []).length;
     const dayLongPnL = engine.getDayLongUnrealizedPnL();
     const dayLongNotional = engine.getTotalDayLongNotional();
     const shortPnL = engine.getShortUnrealizedPnL();
@@ -676,33 +789,49 @@
       return acc + (hv ? hv.pnl : 0);
     }, 0);
     const totalRetPct = ((net - INITIAL_CASH) / INITIAL_CASH) * 100;
+    const curRate = engine.getCurrentLoanRate();
+    const ratePctStr = `${(curRate * 100).toFixed(1).replace(/\.0$/, '')}%`;
     const estInt = engine.getEstimatedQuarterlyInterest();
     const daysToInt = engine.getDaysUntilQuarterInterest();
     const dailyBorrowFee = engine.getEstimatedDailyBorrowFee();
+    const remBorrow = engine.getRemainingBorrowLimit();
 
     $('stat-net').textContent = formatCurrency(net);
-    $('stat-net-sub').innerHTML = `<span class="${twColorClass(totalRetPct)}">累計 ${formatPct(totalRetPct)}</span>`;
+    $('stat-net-sub').innerHTML = `<span class="${twColorClass(totalRetPct)} font-semibold">累計 ${formatPct(totalRetPct)}</span>`;
 
     $('stat-cash').textContent = formatCurrency(s.cash);
-    $('stat-cash-sub').textContent = s.policeDaysWorked > 0 ? `警薪累計 ${formatCurrency(s.totalPoliceIncome)}` : '可隨時下單或還款';
+    if (s.totalRentIncome > 0) {
+      $('stat-cash-sub').textContent = `累計租金 ${formatCurrency(s.totalRentIncome)}${s.policeDaysWorked > 0 ? `・警薪 ${formatCurrency(s.totalPoliceIncome)}` : ''}`;
+    } else if (s.policeDaysWorked > 0) {
+      $('stat-cash-sub').textContent = `警薪累計 ${formatCurrency(s.totalPoliceIncome)}`;
+    } else {
+      $('stat-cash-sub').textContent = '可買股、買 ETF／黃金／美債、購屋或還款';
+    }
 
-    $('stat-holdings').textContent = formatCurrency(portVal);
+    $('stat-holdings').textContent = formatCurrency(portVal + reVal);
     if (dayLongNotional > 0 || shortNotional > 0) {
       const dtPnL = dayLongPnL + shortPnL;
-      $('stat-holdings-sub').innerHTML = `當沖／空單浮盈 <span class="${twColorClass(dtPnL)} font-semibold">${dtPnL >= 0 ? '+' : ''}${formatCurrency(dtPnL)}</span>`;
+      $('stat-holdings-sub').innerHTML = `當沖／空單浮盈 <span class="${twColorClass(dtPnL)} font-semibold">${dtPnL >= 0 ? '+' : ''}${formatCurrency(dtPnL)}</span>${reCount > 0 ? `・房產 ${reCount} 戶` : ''}`;
+    } else if (portVal > 0 && reVal > 0) {
+      $('stat-holdings-sub').innerHTML = `證券 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>・房產 ${reCount} 戶 (${formatCurrency(reVal)})`;
+    } else if (reVal > 0) {
+      const rePnL = reVal - engine.getTotalRealEstateCostBasis();
+      $('stat-holdings-sub').innerHTML = `房產 ${reCount} 戶・估值損益 <span class="${twColorClass(rePnL)} font-semibold">${rePnL >= 0 ? '+' : ''}${formatCurrency(rePnL)}</span>`;
     } else if (portVal > 0) {
-      $('stat-holdings-sub').innerHTML = `多頭淨損益 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>`;
+      $('stat-holdings-sub').innerHTML = `持倉淨損益 <span class="${twColorClass(longPnL)} font-semibold">${longPnL >= 0 ? '+' : ''}${formatCurrency(longPnL)}</span>`;
     } else {
       $('stat-holdings-sub').textContent = '目前空手觀望';
     }
 
     $('stat-debt').textContent = formatCurrency(s.debt);
     if (s.debt > 0) {
-      $('stat-debt-sub').textContent = `季息3% ≈ ${formatCurrency(estInt)}（${daysToInt}日後扣・跌15%強平）`;
+      $('stat-debt-sub').textContent = `季息${ratePctStr} ≈ ${formatCurrency(estInt)}（${daysToInt}日後扣・跌15%強平）`;
     } else if (dailyBorrowFee > 0) {
       $('stat-debt-sub').textContent = `每日借券費 ≈ ${formatCurrency(dailyBorrowFee)}`;
+    } else if (engine.isUnlimitedMode()) {
+      $('stat-debt-sub').textContent = `無負債（無額度上限・季利率 ${ratePctStr}）`;
     } else {
-      $('stat-debt-sub').textContent = '無負債（季利率 3%・無上限）';
+      $('stat-debt-sub').textContent = `額度 ${engine.getCurrentLoanCapMult()}x（可借 ${formatCurrency(remBorrow)}）・季息 ${ratePctStr}`;
     }
 
     const dangerBanner = $('danger-banner');
@@ -797,7 +926,7 @@
 
     $('tab-left-holdings').textContent = `我的倉位 (${countActivePositions()})`;
 
-    ['all', 'holdings', 'log'].forEach((t) => {
+    ['all', 'stocks', 'macro', 'holdings', 'log'].forEach((t) => {
       const el = $(`tab-left-${t}`);
       if (!el) return;
       el.className =
@@ -815,12 +944,12 @@
       ui.marketViewMode === 'chart'
         ? 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition'
         : 'px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
-    const modeHint = $('view-mode-hint');
-    if (modeHint) modeHint.textContent = ui.marketViewMode === 'chart' ? '目前：12 檔即時折線圖' : '目前：清單報價';
 
     if (ui.leftTab === 'log') {
+      const modeHint = $('view-mode-hint');
+      if (modeHint) modeHint.textContent = '目前：歷史成交紀錄';
       if (s.tradeLog.length === 0) {
-        container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">尚無成交紀錄，點擊任一個股即可進場交易！</div>`;
+        container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">尚無成交紀錄，點擊任一標的或「🏠 房地產 NPC」即可進場交易！</div>`;
         return;
       }
       const sideLabel = {
@@ -835,17 +964,24 @@
         day_cover: { txt: '當沖補', cls: 'bg-[var(--secondary)] text-[var(--foreground)]' },
         borrow_short: { txt: '借券空', cls: 'tw-short-soft' },
         borrow_cover: { txt: '還券補', cls: 'bg-[var(--secondary)] text-[var(--foreground)]' },
+        re_buy: { txt: '🏠買房', cls: 'tw-up-bg' },
+        re_sell: { txt: '🏠賣房', cls: 'tw-down-bg' },
+        re_deliver: { txt: '🏗️交屋', cls: 'bg-sky-500/20 text-sky-300' },
       };
       container.innerHTML = `<div class="divide-y divide-[var(--card-border)]">${s.tradeLog
         .map((tr) => {
           const sl = sideLabel[tr.side] || { txt: tr.side, cls: 'bg-[var(--secondary)]' };
+          const isRealEstate = tr.side === 're_buy' || tr.side === 're_sell' || tr.side === 're_deliver';
+          const qtyPriceStr = isRealEstate
+            ? `1 戶 @ 總價 ${formatCurrency(tr.price)}`
+            : `${tr.qty.toLocaleString()}股 @ ${formatTwsePrice(tr.price)}`;
           return `
           <div class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="px-1.5 py-0.5 rounded font-bold ${sl.cls}">${sl.txt}</span>
                 <span class="font-bold">${tr.name}</span>
-                <span class="text-[var(--muted-foreground)] tabular-nums">${tr.qty.toLocaleString()}股 @ ${formatTwsePrice(tr.price)}</span>
+                <span class="text-[var(--muted-foreground)] tabular-nums">${qtyPriceStr}</span>
               </div>
               <div class="text-[var(--muted-foreground)] mt-0.5 tabular-nums">${tr.time}</div>
             </div>
@@ -859,21 +995,30 @@
       return;
     }
 
-    const list =
-      ui.leftTab === 'holdings'
-        ? TW_STOCKS_BASE.filter(
-            (st) =>
-              (s.holdings[st.id] && s.holdings[st.id].shares > 0) ||
-              (s.dayLongs && s.dayLongs[st.id] && s.dayLongs[st.id].shares > 0) ||
-              (s.dayShorts[st.id] && s.dayShorts[st.id].shares > 0) ||
-              (s.borrowShorts[st.id] && s.borrowShorts[st.id].shares > 0) ||
-              (s.borrowedPool[st.id] && s.borrowedPool[st.id] > 0) ||
-              (s.conditionalOrders || []).some((o) => o.stockId === st.id)
-          )
-        : TW_STOCKS_BASE;
+    let list = TW_STOCKS_BASE;
+    if (ui.leftTab === 'stocks') {
+      list = TW_STOCKS_BASE.filter((st) => isEquityStock(st));
+    } else if (ui.leftTab === 'macro') {
+      list = TW_STOCKS_BASE.filter((st) => !isEquityStock(st));
+    } else if (ui.leftTab === 'holdings') {
+      list = TW_STOCKS_BASE.filter(
+        (st) =>
+          (s.holdings[st.id] && s.holdings[st.id].shares > 0) ||
+          (s.dayLongs && s.dayLongs[st.id] && s.dayLongs[st.id].shares > 0) ||
+          (s.dayShorts[st.id] && s.dayShorts[st.id].shares > 0) ||
+          (s.borrowShorts[st.id] && s.borrowShorts[st.id].shares > 0) ||
+          (s.borrowedPool[st.id] && s.borrowedPool[st.id] > 0) ||
+          (s.conditionalOrders || []).some((o) => o.stockId === st.id)
+      );
+    }
+
+    const modeHint = $('view-mode-hint');
+    if (modeHint) {
+      modeHint.textContent = ui.marketViewMode === 'chart' ? `目前：${list.length} 檔即時折線圖` : `目前：${list.length} 檔清單報價`;
+    }
 
     if (list.length === 0) {
-      container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">目前沒有任何持股、當沖、空單或條件單！</div>`;
+      container.innerHTML = `<div class="p-8 text-center text-xs text-[var(--muted-foreground)]">目前沒有任何持股、當沖、空單或條件單！（若想查看房產請點上方「🏠 房地產 NPC」）</div>`;
       return;
     }
 
@@ -917,8 +1062,23 @@
       return parts.join(' ');
     };
 
+    const getPctBadgeHtml = (stId, price, prev, diff, pct, limits) => {
+      const lockInfo = engine.getLimitLockStatus(stId);
+      const isLimitUp = price >= limits.up && s.status !== 'premarket';
+      const isLimitDown = price <= limits.down && s.status !== 'premarket';
+      if (lockInfo.lock === 'up_locked' && s.status !== 'premarket') {
+        return `<span class="px-1.5 py-0.5 rounded text-xs font-extrabold tw-limit-up">🔒漲停鎖死</span>`;
+      }
+      if (lockInfo.lock === 'down_locked' && s.status !== 'premarket') {
+        return `<span class="px-1.5 py-0.5 rounded text-xs font-extrabold tw-limit-down">🔒跌停鎖死</span>`;
+      }
+      if (isLimitUp) return `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>`;
+      if (isLimitDown) return `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>`;
+      return `<span class="px-1.5 py-0.5 rounded text-xs font-semibold tabular-nums ${twBgBadgeClass(diff)}">${formatPct(pct)}</span>`;
+    };
+
     if (ui.marketViewMode === 'chart') {
-      // 📈 折線圖卡片模式：12 檔個股即時迷你折線圖！
+      // 📈 折線圖卡片模式：全部標的即時迷你折線圖！
       container.innerHTML = `<div class="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">${list
         .map((st) => {
           const price = s.prices[st.id];
@@ -926,17 +1086,12 @@
           const diff = price - prev;
           const pct = (diff / prev) * 100;
           const limits = s.currentDayPlan.stocks[st.id].limits;
-          const isLimitUp = price >= limits.up && s.status !== 'premarket';
-          const isLimitDown = price <= limits.down && s.status !== 'premarket';
-          const pctBadge = isLimitUp
-            ? `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>`
-            : isLimitDown
-            ? `<span class="px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>`
-            : `<span class="px-1.5 py-0.5 rounded text-xs font-semibold tabular-nums ${twBgBadgeClass(diff)}">${formatPct(pct)}</span>`;
+          const pctBadge = getPctBadgeHtml(st.id, price, prev, diff, pct, limits);
           const posHtml = buildPosBadges(st.id, price);
+          const nonEquityAccent = !isEquityStock(st) ? 'border-amber-500/40' : 'border-[var(--border)]';
 
           return `
-          <button data-stock-id="${st.id}" class="stock-card-btn text-left p-2.5 rounded-2xl bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] transition flex flex-col gap-1.5">
+          <button data-stock-id="${st.id}" class="stock-card-btn text-left p-2.5 rounded-2xl bg-[var(--background)] border ${nonEquityAccent} hover:border-[var(--primary)] transition flex flex-col gap-1.5">
             <div class="flex items-start justify-between gap-1">
               <div class="min-w-0">
                 <div class="font-extrabold text-sm truncate">${st.name}</div>
@@ -955,7 +1110,7 @@
         })
         .join('')}</div>`;
 
-      // 繪製全部 12 張迷你折線圖
+      // 繪製全部迷你折線圖
       container.querySelectorAll('.mini-stock-canvas').forEach((canvas) => {
         const stId = canvas.dataset.stockId;
         const useIntraday = s.status !== 'premarket' && s.minuteIndex >= 3;
@@ -983,24 +1138,18 @@
         const diff = price - prev;
         const pct = (diff / prev) * 100;
         const limits = s.currentDayPlan.stocks[st.id].limits;
-        const isLimitUp = price >= limits.up && s.status !== 'premarket';
-        const isLimitDown = price <= limits.down && s.status !== 'premarket';
         const chips = s.currentDayPlan.stocks[st.id].chips;
+        const pctBadge = getPctBadgeHtml(st.id, price, prev, diff, pct, limits);
 
-        const pctBadge = isLimitUp
-          ? `<span class="px-2 py-0.5 rounded text-xs font-bold tw-limit-up tabular-nums">漲停</span>`
-          : isLimitDown
-          ? `<span class="px-2 py-0.5 rounded text-xs font-bold tw-limit-down tabular-nums">跌停</span>`
-          : `<span class="px-2 py-0.5 rounded text-xs font-semibold tabular-nums ${twBgBadgeClass(diff)}">${formatPct(pct)}</span>`;
-
-        const chipDot =
-          chips.chipTag === '隔日沖警戒'
-            ? `<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-medium">⚡隔日沖</span>`
-            : chips.chipTag === '土洋合買' || chips.chipTag === '外資買超' || chips.chipTag === '投信認養'
-            ? `<span class="text-xs px-1.5 py-0.2 rounded tw-up-soft">${chips.chipTag}</span>`
-            : chips.chipTag === '外資提款' || chips.chipTag === '融資偏熱'
-            ? `<span class="text-xs px-1.5 py-0.2 rounded tw-down-soft">${chips.chipTag}</span>`
-            : '';
+        const chipDot = !isEquityStock(st)
+          ? `<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-400 font-medium">${st.assetType === 'bond' ? '免交易稅' : '低稅 0.1%'}</span>`
+          : chips.chipTag === '隔日沖警戒'
+          ? `<span class="text-xs px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-medium">⚡隔日沖</span>`
+          : chips.chipTag === '土洋合買' || chips.chipTag === '外資買超' || chips.chipTag === '投信認養'
+          ? `<span class="text-xs px-1.5 py-0.2 rounded tw-up-soft">${chips.chipTag}</span>`
+          : chips.chipTag === '外資提款' || chips.chipTag === '融資偏熱'
+          ? `<span class="text-xs px-1.5 py-0.2 rounded tw-down-soft">${chips.chipTag}</span>`
+          : '';
 
         const posHtml = buildPosBadges(st.id, price);
 
@@ -1076,11 +1225,36 @@
     pEl.textContent = formatTwsePrice(price);
     pEl.className = `text-3xl font-bold font-mono tabular-nums ${twColorClass(diff)}`;
 
+    const lockInfo = engine.getLimitLockStatus(st.id);
+    const lockBadge = $('detail-lock-badge');
+    if (lockBadge) {
+      if (lockInfo.lock === 'up_locked' && s.status !== 'premarket') {
+        lockBadge.textContent = `🔒 漲停鎖死・排買 ${lockInfo.lots.toLocaleString()} 張`;
+        lockBadge.className = 'text-xs font-extrabold px-2 py-0.5 rounded-md tw-limit-up';
+      } else if (lockInfo.lock === 'down_locked' && s.status !== 'premarket') {
+        lockBadge.textContent = `🔒 跌停鎖死・排賣 ${lockInfo.lots.toLocaleString()} 張`;
+        lockBadge.className = 'text-xs font-extrabold px-2 py-0.5 rounded-md tw-limit-down';
+      } else {
+        lockBadge.className = 'hidden text-xs font-extrabold px-2 py-0.5 rounded-md';
+        lockBadge.textContent = '';
+      }
+    }
+
     const isLimUp = price >= plan.limits.up && s.status !== 'premarket';
     const isLimDown = price <= plan.limits.down && s.status !== 'premarket';
     $('detail-change').innerHTML = `<span class="font-mono tabular-nums font-semibold ${twColorClass(diff)}">${diff >= 0 ? '▲' : '▼'}${Math.abs(diff).toFixed(price >= 500 ? 0 : price >= 50 ? 1 : 2)} (${formatPct(pct)})</span> ${
-      isLimUp ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>' : ''
-    }${isLimDown ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>' : ''}`;
+      lockInfo.lock === 'up_locked' && s.status !== 'premarket'
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-extrabold tw-limit-up">🔒漲停鎖死</span>'
+        : isLimUp
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-up">漲停</span>'
+        : ''
+    }${
+      lockInfo.lock === 'down_locked' && s.status !== 'premarket'
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-extrabold tw-limit-down">🔒跌停鎖死</span>'
+        : isLimDown
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded text-xs font-bold tw-limit-down">跌停</span>'
+        : ''
+    }`;
 
     $('detail-open').textContent = s.status === 'premarket' ? '--' : formatTwsePrice(s.todayOpen[st.id]);
     $('detail-high').textContent = s.status === 'premarket' ? '--' : formatTwsePrice(s.todayHigh[st.id]);
@@ -1183,7 +1357,7 @@
         </div>`;
     }
 
-    let dayLongCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖多單 (稅減半)</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖多單</div></div>`;
+    let dayLongCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖多單</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖多單</div></div>`;
     if (dayLong && dayLong.shares > 0) {
       const pnl = Math.round(dayLong.shares * price - dayLong.costBasisLocked);
       dayLongCard = `
@@ -1285,15 +1459,30 @@
   function renderOrderBookAndFlash() {
     const s = engine.state;
     const stId = ui.selectedStockId;
-    if (lastOrderBookMinute !== s.minuteIndex) {
-      cachedOrderBook = buildOrderBook(s.prices[stId], s.prevCloses[stId], s.todayVolume[stId] || 1000);
+    const lockInfo = engine.getLimitLockStatus(stId);
+    const lockKey = `${stId}:${lockInfo.lock || ''}:${lockInfo.lots || 0}`;
+    if (lastOrderBookMinute !== s.minuteIndex || lastOrderBookLockKey !== lockKey) {
+      cachedOrderBook = buildOrderBook(
+        s.prices[stId],
+        s.prevCloses[stId],
+        s.todayVolume[stId] || 1000,
+        lockInfo.lock,
+        lockInfo.lots
+      );
       lastOrderBookMinute = s.minuteIndex;
+      lastOrderBookLockKey = lockKey;
     }
 
     const obEl = $('orderbook-rows');
     if (obEl) {
       const prev = s.prevCloses[stId];
       const maxLots = Math.max(1, ...cachedOrderBook.bids.map((b) => b.lots), ...cachedOrderBook.asks.map((a) => a.lots));
+      let lockHeaderHtml = '';
+      if (lockInfo.lock === 'up_locked' && s.status !== 'premarket') {
+        lockHeaderHtml = `<div class="mb-1.5 px-2.5 py-1.5 rounded-lg tw-limit-up text-xs font-bold text-center">🔒 漲停鎖死：買盤高掛 ${lockInfo.lots.toLocaleString()} 張・委賣掛零（暫鎖買進與回補）</div>`;
+      } else if (lockInfo.lock === 'down_locked' && s.status !== 'premarket') {
+        lockHeaderHtml = `<div class="mb-1.5 px-2.5 py-1.5 rounded-lg tw-limit-down text-xs font-bold text-center">🔒 跌停鎖死：賣盤高掛 ${lockInfo.lots.toLocaleString()} 張・委買掛零（暫鎖賣出與放空）</div>`;
+      }
       let rowsHtml = '';
       for (let i = 0; i < 5; i++) {
         const b = cachedOrderBook.bids[i];
@@ -1304,17 +1493,17 @@
         <div class="grid grid-cols-4 gap-1 py-0.5 text-xs font-mono tabular-nums items-center">
           <div class="relative text-right pr-1.5">
             <div class="absolute inset-y-0 right-0 tw-up-bar rounded-sm" style="width:${bw}%"></div>
-            <span class="relative text-[var(--muted-foreground)]">${b ? b.lots : '-'}</span>
+            <span class="relative text-[var(--muted-foreground)]">${b ? b.lots.toLocaleString() : '-'}</span>
           </div>
           <div class="text-right pr-2 font-semibold ${b ? twColorClass(b.price - prev) : ''}">${b ? formatTwsePrice(b.price) : '-'}</div>
           <div class="text-left pl-2 font-semibold ${a ? twColorClass(a.price - prev) : ''}">${a ? formatTwsePrice(a.price) : '-'}</div>
           <div class="relative text-left pl-1.5">
             <div class="absolute inset-y-0 left-0 tw-down-bar rounded-sm" style="width:${aw}%"></div>
-            <span class="relative text-[var(--muted-foreground)]">${a ? a.lots : '-'}</span>
+            <span class="relative text-[var(--muted-foreground)]">${a ? a.lots.toLocaleString() : '-'}</span>
           </div>
         </div>`;
       }
-      obEl.innerHTML = rowsHtml;
+      obEl.innerHTML = lockHeaderHtml + rowsHtml;
     }
 
     const flashEl = $('flash-ticker');
@@ -1422,7 +1611,7 @@
     const listEl = $('stock-cond-orders-list');
     if (!listEl) return;
     if (list.length === 0) {
-      listEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)] py-2 text-center bg-[var(--background)] rounded-xl border border-[var(--border)]">本股目前沒有掛單中的條件單</div>`;
+      listEl.innerHTML = `<div class="text-xs text-[var(--muted-foreground)] py-2 text-center bg-[var(--background)] rounded-xl border border-[var(--border)]">本標的目前沒有掛單中的條件單</div>`;
       return;
     }
 
@@ -1520,19 +1709,23 @@
 
     const availPool = s.borrowedPool[st.id] || 0;
     const availMargin = engine.getShortMarginAvailable();
+    const availMarginStr = availMargin === Infinity ? '無上限' : formatCurrency(availMargin);
+    const fmtTaxLabel = (r) => (r <= 0 ? '免交易稅' : `${(r * 100).toFixed(2).replace(/\.?0+$/, '')}%`);
+    const spotTaxTxt = fmtTaxLabel(getAssetSellTaxRate(st, false));
+    const dayTaxTxt = fmtTaxLabel(getAssetSellTaxRate(st, true));
 
     if (ui.orderSide === 'buy') {
-      const debtWarn = s.debt > 0 ? '⚠️ 目前有銀行借款，買進後該股跌 ≥15% 將強制平倉' : '現股買進做多';
+      const debtWarn = s.debt > 0 ? '⚠️ 目前有銀行借款，買進後該標的跌 ≥15% 將強制平倉' : `現股買進做多（賣出稅率 ${spotTaxTxt}）`;
       bannerEl.innerHTML = `<span>可用現金：<strong class="font-mono">${formatCurrency(s.cash)}</strong></span><span class="${s.debt > 0 ? 'text-amber-500 font-semibold' : 'text-[var(--muted-foreground)]'}">${debtWarn}</span>`;
     } else if (ui.orderSide === 'sell') {
       const held = s.holdings[st.id] ? s.holdings[st.id].shares : 0;
-      bannerEl.innerHTML = `<span>可賣股數：<strong class="font-mono">${held.toLocaleString()} 股</strong></span><span class="text-[var(--muted-foreground)]">平倉現股多單</span>`;
+      bannerEl.innerHTML = `<span>可賣股數：<strong class="font-mono">${held.toLocaleString()} 股</strong></span><span class="text-[var(--muted-foreground)]">平倉現股多單（交易稅 ${spotTaxTxt}）</span>`;
     } else if (ui.orderSide === 'day_long') {
-      bannerEl.innerHTML = `<span>⚡ <strong>現股當沖做多</strong>（證交稅減半 0.15%・13:30 前未沖將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">當沖額度 ${formatCurrency(availMargin)}</span>`;
+      bannerEl.innerHTML = `<span>⚡ <strong>現股當沖做多</strong>（交易稅 ${dayTaxTxt}・13:30 前未沖將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">當沖額度 ${availMarginStr}</span>`;
     } else if (ui.orderSide === 'day_short') {
-      bannerEl.innerHTML = `<span>⚡ <strong>免借券</strong>直接當沖放空（證交稅 0.15%・13:30 前未補將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">可空額度 ${formatCurrency(availMargin)}</span>`;
+      bannerEl.innerHTML = `<span>⚡ <strong>免借券</strong>直接當沖放空（交易稅 ${dayTaxTxt}・13:30 前未補將自動平倉）</span><span class="text-[var(--muted-foreground)] font-mono">可空額度 ${availMarginStr}</span>`;
     } else {
-      bannerEl.innerHTML = `<span>🔻 留倉借券庫存：<strong class="font-mono">${availPool.toLocaleString()} 股</strong>（可跨日留倉）</span><button id="btn-inline-borrow" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold">前往 NPC 券商借券</button>`;
+      bannerEl.innerHTML = `<span>🔻 留倉借券庫存：<strong class="font-mono">${availPool.toLocaleString()} 股</strong>（整張借券可跨日留倉）</span><button id="btn-inline-borrow" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold">前往 NPC 券商借券</button>`;
       const inlineBtn = $('btn-inline-borrow');
       if (inlineBtn) {
         inlineBtn.addEventListener('click', () => {
@@ -1566,8 +1759,8 @@
              <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 (0.1425%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)}</span></div>
              <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>預估實付總額</span><span class="font-mono tabular-nums ${p.valid ? '' : 'text-[var(--error)]'}">${formatCurrency(p.total)}</span></div>
              ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
-          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
-      submitBtn.textContent = `買進 ${st.name} ${shares.toLocaleString()} 股`;
+          : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
+      submitBtn.textContent = p.locked ? '🔒 漲停鎖死・暫停買進' : `買進 ${st.name} ${shares.toLocaleString()} 股`;
       submitBtn.className = p.valid
         ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-up hover:opacity-90 transition'
         : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
@@ -1576,10 +1769,10 @@
       const p = engine.calculateSellPreview(st.id, shares);
       previewEl.innerHTML = p.valid
         ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">股數 / 價金</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
-           <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 證交稅 (0.3%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
+           <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 交易稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
            <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>預估實收 / 預估損益</span><span class="font-mono tabular-nums">${formatCurrency(p.netProceeds)} (<span class="${twColorClass(p.estPnL)}">${p.estPnL >= 0 ? '+' : ''}${formatCurrency(p.estPnL)}</span>)</span></div>`
-        : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
-      submitBtn.textContent = `賣出 ${st.name} ${shares.toLocaleString()} 股`;
+        : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
+      submitBtn.textContent = p.locked ? '🔒 跌停鎖死・暫停賣出' : `賣出 ${st.name} ${shares.toLocaleString()} 股`;
       submitBtn.className = p.valid
         ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-down hover:opacity-90 transition'
         : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
@@ -1589,11 +1782,11 @@
       previewEl.innerHTML =
         p.subtotal !== undefined
           ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">當沖做多股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
-             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">買進手續費 / 平倉減半稅(0.15%)</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)} / ≈ ${formatCurrency(p.estCloseTax)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">買進手續費 / 平倉稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)} / ≈ ${formatCurrency(p.estCloseTax)}</span></div>
              <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>鎖定當沖多單成本</span><span class="font-mono tabular-nums">${formatCurrency(p.costLocked)}</span></div>
              ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
-          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
-      submitBtn.textContent = `⚡ 當沖做多 ${st.name} ${shares.toLocaleString()} 股`;
+          : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
+      submitBtn.textContent = p.locked ? '🔒 漲停鎖死・暫停買進' : `⚡ 當沖做多 ${st.name} ${shares.toLocaleString()} 股`;
       submitBtn.className = p.valid
         ? 'w-full py-3 rounded-xl text-sm font-bold tw-limit-up hover:opacity-90 transition'
         : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
@@ -1604,14 +1797,15 @@
       previewEl.innerHTML =
         p.subtotal !== undefined
           ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">放空股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
-             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 證交稅 (${mode === 'day' ? '當沖0.15%' : '0.3%'})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 交易稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
              <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>圈存空單擔保款</span><span class="font-mono tabular-nums">${formatCurrency(p.lockedProceeds)}</span></div>
              ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
-          : `<div class="text-xs text-[var(--muted-foreground)]">${p.reason}</div>`;
-      submitBtn.textContent =
-        mode === 'day'
-          ? `⚡ 當沖放空 ${st.name} ${shares.toLocaleString()} 股`
-          : `🔻 借券放空 ${st.name} ${shares.toLocaleString()} 股`;
+          : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
+      submitBtn.textContent = p.locked
+        ? '🔒 跌停鎖死・暫停放空'
+        : mode === 'day'
+        ? `⚡ 當沖放空 ${st.name} ${shares.toLocaleString()} 股`
+        : `🔻 借券放空 ${st.name} ${shares.toLocaleString()} 股`;
       submitBtn.className = p.valid
         ? 'w-full py-3 rounded-xl text-sm font-bold tw-short-accent hover:opacity-90 transition'
         : 'w-full py-3 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed';
@@ -1651,6 +1845,7 @@
       renderRumorsModal(content);
     } else if (ui.activeModal === 'broker') renderBrokerModal(content);
     else if (ui.activeModal === 'bank') renderBankModal(content);
+    else if (ui.activeModal === 'realestate') renderRealEstateModal(content);
     else if (ui.activeModal === 'police') renderPoliceModal(content);
     else if (ui.activeModal === 'annual') renderAnnualModal(content);
     else if (ui.activeModal === 'bankrupt') renderBankruptModal(content);
@@ -1658,14 +1853,19 @@
     else if (ui.activeModal === 'import_friend') renderImportFriendModal(content);
   }
 
-  // 進遊戲後、第一天開盤前的規則與盤面說明（四大獨立醒目區塊）
+  // 進遊戲後、第一天開盤前的規則與盤面說明（五大獨立醒目區塊；韭留美模式與一般模式文案一致，僅於借錢／借券額度處標示不再設限）
   function renderGuideModal(container) {
     const isStart = engine.state.totalDaysElapsed === 0 && engine.state.status === 'premarket';
+    const isLeek = engine.state.gameMode === 'leek';
+    const creditRuleHtml = isLeek
+      ? `可向 NPC 銀行融資借款與向 NPC 券商借券放空，<strong>本模式借錢、借券皆不再設限</strong>（銀行季利率常態 3%，並有隨機升降息事件同步反映到市場；<strong>借款買進之標的跌 ≥15% 將強制平倉</strong>）；亦可進行<strong>當沖做多／放空</strong>（免借券、13:30 自動平倉）與<strong>借券放空</strong>留倉過夜。`
+      : `可向 NPC 銀行融資借款（<strong>常態額度為總淨資產 5 倍</strong>、季利率 3%），期間將隨機出現<strong>額度放寬至 10 倍／降息</strong>或<strong>收緊至 2 倍／升息</strong>等事件，<strong>利率變動亦會同步反映到股市、美債與房市</strong>；NPC 券商亦會隨機放寬或收緊借券條件。<strong>借款買進之標的跌 ≥15% 將強制平倉</strong>；亦可進行<strong>當沖做多／放空</strong>（免借券、13:30 自動平倉）與<strong>借券放空</strong>留倉過夜。`;
+
     container.innerHTML = `
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
         <div class="border-b border-[var(--border)] pb-3.5 flex items-center justify-between gap-2">
           <div>
-            <div class="text-xs font-semibold text-[var(--muted-foreground)] tracking-wide">開市前必讀指南</div>
+            <div class="text-xs font-semibold text-[var(--muted-foreground)] tracking-wide">開市前必讀指南${isLeek ? '・🥬 韭留美模式' : ''}</div>
             <h2 class="text-xl sm:text-2xl font-black mt-0.5">📋 《少年股神》遊戲介紹</h2>
           </div>
           ${!isStart ? `<button id="btn-guide-close" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85">關閉</button>` : ''}
@@ -1730,24 +1930,45 @@
           </p>
         </section>
 
-        <!-- 區塊 4：核心玩法 -->
+        <!-- 區塊 4：房地產、黃金、美債與指數 ETF（多元資產配置） -->
+        <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-rose-500/45 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h3 class="text-base sm:text-lg font-black text-rose-400 flex items-center gap-2">
+              <span class="text-xl">🏠</span>
+              <span>四、房地產、黃金、美債與指數 ETF</span>
+            </h3>
+            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500/15 text-rose-300 border border-rose-400/30">多元避險・跨資產配置</span>
+          </div>
+          <div class="space-y-2 text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <strong class="text-[var(--foreground)]">🏠 房地產（獨立 NPC 富邸地產）：</strong>
+              提供<strong class="text-[var(--foreground)]">成屋</strong>（每月自動收取租金現金流）與<strong class="text-[var(--foreground)]">預售屋</strong>（僅需 20% 自備款即享 5 倍房產槓桿，可於完工前隨時換約轉售或到期交屋結算）；房價走勢除連動利率政策外，亦獨立參考<strong class="text-[var(--foreground)]">全台房價指數與房市事件</strong>（如科技設廠、青年房貸、央行打房信用管制等）。
+            </div>
+            <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+              <strong class="text-[var(--foreground)]">🥇 黃金、💵 美債 ＆ 📊 指數型 ETF：</strong>
+              除了 12 檔產業代表股外，亦可直接交易<strong class="text-[var(--foreground)]">寶島權值 ETF（0058）</strong>、<strong class="text-[var(--foreground)]">國際黃金現貨（AU99）</strong>與<strong class="text-[var(--foreground)]">美國 20 年公債（US20）</strong>。其中指數 ETF 貼近大盤、黃金具股災避險特性、美債對升降息高度敏感；ETF 與黃金交易稅僅 0.1%，美債免交易稅。
+            </div>
+          </div>
+        </section>
+
+        <!-- 區塊 5：核心玩法與生存規則 -->
         <section class="p-4 sm:p-5 rounded-2xl bg-[var(--background)] border-2 border-emerald-500/45 space-y-3">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <h3 class="text-base sm:text-lg font-black text-emerald-400 flex items-center gap-2">
               <span class="text-xl">🎮</span>
-              <span>四、遊戲玩法與生存規則</span>
+              <span>五、遊戲玩法與生存規則</span>
             </h3>
             <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">起始資金 $100 萬</span>
           </div>
 
           <div class="space-y-2 text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
-              <strong class="text-[var(--foreground)]">📈 現股買賣 ＆ 自動條件單：</strong>
-              可自由買賣 12 檔產業代表股並設定到價自動買賣條件單；主畫面預設為<strong>折線圖</strong>，想切回列表隨時可切，點進個股頁後往右滑動返回。
+              <strong class="text-[var(--foreground)]">📈 現股買賣、±10% 漲跌停鎖單 ＆ 自動條件單：</strong>
+              可自由買賣全部上市標的並設定到價自動買賣條件單；每日設 <strong class="text-[var(--foreground)]">±10% 漲跌停限制</strong>，依買賣力道有機會觸發<strong class="text-[var(--foreground)]">漲停鎖死（暫鎖買進）或跌停鎖死（暫鎖賣出）</strong>直到大單敲開。主畫面預設為<strong>折線圖</strong>，想切回列表隨時可切，點進個股頁後往右滑動返回。
             </div>
             <div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)]">
               <strong class="text-[var(--foreground)]">⚡ 融資、融券與當沖：</strong>
-              可向 NPC 銀行無上限融資借款（季利率 3%，但<strong>借款買進之個股跌 ≥15% 將強制平倉</strong>）；亦可透過 NPC 券商進行<strong>當沖做多／放空</strong>（免借券、證交稅減半 0.15%，13:30 自動平倉）與<strong>借券放空</strong>留倉過夜。
+              ${creditRuleHtml}
               <div class="text-xs text-sky-300 mt-1">※ 尚未賣出或未達強制平倉前的階段性浮虧不會強制破產；僅於實際平倉、強平或扣息後已實現淨資產歸零或為負數才破產。</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/35">
@@ -1835,6 +2056,7 @@
                   <button id="btn-paper-rumors" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">🤫 小道消息 ${s.unreadRumors > 0 ? `(${s.unreadRumors})` : ''}</button>
                   <button id="btn-paper-broker" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">📊 券商借券</button>
                   <button id="btn-paper-bank" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+                  <button id="btn-paper-realestate" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">🏠 房地產</button>
                   <button id="btn-paper-police" class="px-2.5 py-2 rounded-xl text-xs font-semibold bg-[var(--secondary)]">👮 當警察</button>
                 </div>
                 <button id="btn-paper-open" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition">🚀 09:00 正式開盤！</button>`
@@ -1865,6 +2087,10 @@
         ui.activeModal = 'bank';
         renderModals();
       });
+      $('btn-paper-realestate').addEventListener('click', () => {
+        ui.activeModal = 'realestate';
+        renderModals();
+      });
       $('btn-paper-police').addEventListener('click', () => {
         ui.activeModal = 'police';
         renderModals();
@@ -1885,6 +2111,7 @@
       renderModals();
       return;
     }
+    const ratePctStr = `${(engine.getCurrentLoanRate() * 100).toFixed(1).replace(/\.0$/, '')}%`;
 
     container.innerHTML = `
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
@@ -1913,6 +2140,37 @@
             <div class="font-bold mt-0.5">${d.topLoser.stock.name} <span class="tw-down font-mono">${formatPct(d.topLoser.ret * 100)}</span></div>
           </div>
         </div>
+
+        ${
+          d.policyEvents && d.policyEvents.length > 0
+            ? `<div class="p-3 rounded-xl bg-sky-500/12 border border-sky-500/40 text-xs space-y-1 text-sky-300 font-semibold">
+                <div class="font-extrabold">📢 銀行／券商／房市政策快訊</div>
+                ${d.policyEvents.map((txt) => `<div>• ${txt}</div>`).join('')}
+              </div>`
+            : ''
+        }
+
+        ${
+          d.rentEarned > 0
+            ? `<div class="px-3 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/40 text-xs font-semibold text-emerald-300">
+                🏠 月底房租入帳：名下成屋本月共收租 <strong>+${formatCurrency(d.rentEarned)}</strong>！
+              </div>`
+            : ''
+        }
+
+        ${
+          d.presaleSettled && d.presaleSettled.length > 0
+            ? `<div class="p-3 rounded-xl bg-sky-500/12 border border-sky-500/40 text-xs space-y-1">
+                <div class="font-bold text-sky-300">🏗️ 預售屋完工交屋結算通知</div>
+                ${d.presaleSettled
+                  .map(
+                    (ps) =>
+                      `<div>• ${ps.name} 交屋實收 ${formatCurrency(ps.netValue)}（損益 <span class="font-mono font-bold ${twColorClass(ps.realized)}">${ps.realized >= 0 ? '+' : ''}${formatCurrency(ps.realized)}</span>）</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
 
         ${
           d.forcedLiquidations && d.forcedLiquidations.length > 0
@@ -1967,7 +2225,7 @@
         ${
           d.quarterInterestCharged > 0
             ? `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs font-semibold text-amber-500">
-                🏦 季底結息通知：富貴商銀已扣除本季 3% 借款利息 <strong>${formatCurrency(d.quarterInterestCharged)}</strong>（目前負債 ${formatCurrency(engine.state.debt)}）
+                🏦 季底結息通知：富貴商銀已扣除本季 ${ratePctStr} 借款利息 <strong>${formatCurrency(d.quarterInterestCharged)}</strong>（目前負債 ${formatCurrency(engine.state.debt)}）
               </div>`
             : ''
         }
@@ -2031,24 +2289,40 @@
     });
   }
 
-  // 新 NPC 券商：大發證券（借券與放空中心）
+  // NPC 券商：大發證券（整張借券與放空中心，不受理零股借券，支援隨機放寬／收緊政策）
   function renderBrokerModal(container) {
     const s = engine.state;
+    const isUnlimited = engine.isUnlimitedMode();
     const availMargin = engine.getShortMarginAvailable();
+    const availMarginStr = availMargin === Infinity ? '無上限' : formatCurrency(availMargin);
+    const capMult = engine.getCurrentBrokerCapMult();
+    const feeMult = engine.getCurrentBrokerFeeMult();
     const dailyFee = engine.getEstimatedDailyBorrowFee();
-    const totalBorrowedLots = Object.values(s.borrowedPool || {}).reduce((a, b) => a + b, 0);
+    const totalBorrowedLots = Math.round(Object.values(s.borrowedPool || {}).reduce((a, b) => a + b, 0) / 1000);
     const totalBorrowShorts = Object.values(s.borrowShorts || {}).reduce((a, p) => a + p.shares, 0);
     const totalDayShorts = Object.values(s.dayShorts || {}).reduce((a, p) => a + p.shares, 0);
+    const bp = s.brokerPolicy || { code: 'normal' };
+
+    const setupPctStr = (BORROW_SETUP_FEE_RATE * feeMult * 100).toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+    const dailyPctStr = (DAILY_BORROW_FEE_RATE * feeMult * 100).toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
 
     container.innerHTML = `
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
         <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 class="text-lg font-extrabold">📊 大發證券・NPC 券商放空＆借券部</h2>
-            <div class="text-xs text-[var(--muted-foreground)]">提供波段留倉借券服務；<strong>當沖放空免先借券</strong>，直接至個股頁下單！</div>
+            <div class="text-xs text-[var(--muted-foreground)]">借券僅受理<strong>整張（1,000 股倍數）</strong>・目前額度：<strong>${isUnlimited ? '無額度上限' : `淨資產 ${capMult} 倍`}</strong></div>
           </div>
-          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0 whitespace-nowrap">關閉</button>
         </div>
+
+        ${
+          bp.code !== 'normal' && bp.banner
+            ? `<div class="px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                bp.tone === 'up' ? 'bg-sky-500/12 border-sky-500/40 text-sky-300' : 'bg-amber-500/12 border-amber-500/40 text-amber-300'
+              }"><span>${bp.banner}</span><span class="font-mono shrink-0">剩 ${bp.daysLeft} 日</span></div>`
+            : ''
+        }
 
         <!-- NPC 營業員對話 -->
         <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
@@ -2066,7 +2340,7 @@
           <div class="text-xs leading-relaxed">
             <div class="font-bold mb-0.5">大發證券營業員・林小姐</div>
             <div class="text-[var(--muted-foreground)]">
-              「您好！想做<strong>當沖放空</strong>不用來借券，直接點個股頁面就能先賣後買（稅減半 0.15%，13:30 未回補自動平倉）；若想看空波段留倉過夜，就在這裡先借券再去個股放空喔！」
+              「您好！想做<strong>當沖放空</strong>不用來借券，直接點標的頁面就能先賣後買；若想看空波段留倉過夜，請在下方直接設定<strong>要借幾張</strong>（券商借券皆以整張為單位），借入後即可留倉放空！」
             </div>
           </div>
         </div>
@@ -2074,11 +2348,11 @@
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
           <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">剩餘放空額度</div>
-            <div class="font-mono font-bold mt-0.5">${formatCurrency(availMargin)}</div>
+            <div class="font-mono font-bold mt-0.5">${availMarginStr}</div>
           </div>
           <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">已借未空 / 券空</div>
-            <div class="font-mono font-bold mt-0.5">${totalBorrowedLots.toLocaleString()} / ${totalBorrowShorts.toLocaleString()}股</div>
+            <div class="font-mono font-bold mt-0.5">${totalBorrowedLots}張 / ${totalBorrowShorts.toLocaleString()}股</div>
           </div>
           <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">盤中當沖空單</div>
@@ -2091,32 +2365,38 @@
         </div>
 
         <div class="text-xs text-[var(--muted-foreground)] px-1">
-          借券費率：單次手續費 0.05%（最低 $20）＋ 每日借券費 0.02%；未放空之借券可隨時免費歸還立即停息。
+          目前費率：單次借券手續費 ${setupPctStr}%（最低 $20）＋ 每日借券費 ${dailyPctStr}%；未放空之借券可隨時免費歸還立即停息。
         </div>
 
-        <!-- 12 檔個股借券清單 -->
+        <!-- 全市場標的整張借券清單（直接調整借幾張，無零股借券） -->
         <div class="divide-y divide-[var(--card-border)] border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--background)]">
           ${TW_STOCKS_BASE.map((st) => {
             const p = s.prices[st.id];
             const pool = s.borrowedPool[st.id] || 0;
+            const poolLots = Math.round(pool / 1000);
             const bs = s.borrowShorts[st.id];
             const bsSh = bs ? bs.shares : 0;
+            const draftLots = Math.max(1, Math.floor(Number(ui.brokerLotsDraft[st.id]) || 1));
             return `
             <div class="p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div class="min-w-0">
                 <div class="font-bold">${st.name} <span class="font-mono text-[var(--muted-foreground)]">${st.code}</span>・<span class="font-mono">${formatTwsePrice(p)}</span></div>
                 <div class="text-[var(--muted-foreground)] mt-0.5">
-                  可空借券：<strong class="text-[var(--foreground)] font-mono">${pool.toLocaleString()}股</strong>
+                  可空借券：<strong class="text-[var(--foreground)] font-mono">${poolLots} 張</strong>
                   ${bsSh > 0 ? `｜已留倉空單：<strong class="text-amber-500 font-mono">${bsSh.toLocaleString()}股</strong>` : ''}
                 </div>
               </div>
               <div class="flex items-center gap-1.5 flex-wrap">
-                <button data-borrow-id="${st.id}" data-qty="1000" class="btn-broker-borrow px-2.5 py-1 rounded-lg font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">借 1 張</button>
-                <button data-borrow-id="${st.id}" data-qty="5000" class="btn-broker-borrow px-2.5 py-1 rounded-lg font-semibold bg-[var(--secondary)] hover:opacity-85">借 5 張</button>
-                <button data-borrow-id="${st.id}" data-qty="100" class="btn-broker-borrow px-2 py-1 rounded-lg bg-[var(--secondary)]">100股</button>
+                <div class="inline-flex items-center rounded-lg bg-[var(--card)] border border-[var(--border)] overflow-hidden">
+                  <button data-lot-step="-1" data-stock-id="${st.id}" class="btn-broker-lot-step px-2 py-1 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="減少張數">−</button>
+                  <input data-stock-id="${st.id}" type="number" inputmode="numeric" min="1" max="9999" step="1" value="${draftLots}" class="broker-lot-input w-14 py-1 text-center font-mono font-bold text-xs bg-transparent text-[var(--foreground)] focus:outline-none" aria-label="${st.name}借券張數" />
+                  <span class="pr-1.5 text-[11px] text-[var(--muted-foreground)]">張</span>
+                  <button data-lot-step="1" data-stock-id="${st.id}" class="btn-broker-lot-step px-2 py-1 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="增加張數">＋</button>
+                </div>
+                <button data-borrow-id="${st.id}" class="btn-broker-borrow-lots px-3 py-1.5 rounded-lg font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">借券</button>
                 ${
                   pool > 0
-                    ? `<button data-return-id="${st.id}" data-qty="${pool}" class="btn-broker-return px-2 py-1 rounded-lg font-semibold tw-down-bg">還券</button>`
+                    ? `<button data-return-id="${st.id}" data-qty="${pool}" class="btn-broker-return px-2.5 py-1.5 rounded-lg font-semibold tw-down-bg">還券</button>`
                     : ''
                 }
               </div>
@@ -2130,9 +2410,32 @@
       renderAll();
     });
 
-    container.querySelectorAll('.btn-broker-borrow').forEach((btn) => {
+    container.querySelectorAll('.broker-lot-input').forEach((inp) => {
+      inp.addEventListener('input', (e) => {
+        const val = Math.max(1, Math.floor(Number(e.target.value) || 1));
+        ui.brokerLotsDraft[inp.dataset.stockId] = val;
+      });
+    });
+
+    container.querySelectorAll('.btn-broker-lot-step').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = engine.borrowSharesFromBroker(btn.dataset.borrowId, Number(btn.dataset.qty));
+        const id = btn.dataset.stockId;
+        const delta = Number(btn.dataset.lotStep);
+        const cur = Math.max(1, Math.floor(Number(ui.brokerLotsDraft[id]) || 1));
+        const next = Math.max(1, cur + delta);
+        ui.brokerLotsDraft[id] = next;
+        const inp = container.querySelector(`.broker-lot-input[data-stock-id="${id}"]`);
+        if (inp) inp.value = String(next);
+      });
+    });
+
+    container.querySelectorAll('.btn-broker-borrow-lots').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.borrowId;
+        const inp = container.querySelector(`.broker-lot-input[data-stock-id="${id}"]`);
+        const lots = Math.max(1, Math.floor(Number((inp && inp.value) || ui.brokerLotsDraft[id] || 1)));
+        ui.brokerLotsDraft[id] = lots;
+        const res = engine.borrowSharesFromBroker(id, lots * 1000);
         showToast(res.message, res.ok ? 'success' : 'error');
         if (engine.state.status === 'bankrupt') {
           recordOutcomeToLeaderboard('bankrupt');
@@ -2166,7 +2469,7 @@
             <h2 class="text-lg font-extrabold">🤫 地下小道消息筆記本</h2>
             <div class="text-xs text-[var(--muted-foreground)] mt-0.5">每月與每季收到下月／下季情報・<strong>80% 為真、20% 為假消息</strong></div>
           </div>
-          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0 whitespace-nowrap">關閉</button>
         </div>
 
         ${
@@ -2230,15 +2533,24 @@
 
   function renderBankModal(container) {
     const s = engine.state;
+    const isUnlimited = engine.isUnlimitedMode();
     const net = engine.getNetAssets();
+    const curRate = engine.getCurrentLoanRate();
+    const ratePctStr = `${(curRate * 100).toFixed(1).replace(/\.0$/, '')}%`;
+    const capMult = engine.getCurrentLoanCapMult();
+    const maxTotal = engine.getMaxBorrowableTotal();
+    const remLimit = engine.getRemainingBorrowLimit();
     const estInt = engine.getEstimatedQuarterlyInterest();
     const daysLeft = engine.getDaysUntilQuarterInterest();
+    const bp = s.bankPolicy || { code: 'normal' };
 
-    let npcSpeech = '歡迎光臨富貴商銀！本行提供「無上限」信用借貸，每季只收 3% 利息，隨時借、隨時還！';
+    let npcSpeech = isUnlimited
+      ? `歡迎光臨富貴商銀！本模式提供「無上限」信用借貸，目前季利率 ${ratePctStr}，隨時借、隨時還！`
+      : `歡迎光臨富貴商銀！目前授信額度為總淨資產 ${capMult} 倍（最高可貸 ${formatCurrency(maxTotal)}），本季利率 ${ratePctStr}，利率政策變動時也會牽動股市與房市喔！`;
     if (s.debt > 0 && net < estInt * 2) {
-      npcSpeech = '呃…這位貴賓，您的淨值快被下季 3% 利息吃光了！小心資產歸零強制清算喔！';
+      npcSpeech = `呃…這位貴賓，您的淨值快被下季 ${ratePctStr} 利息吃光了！小心資產歸零強制清算喔！`;
     } else if (s.debt >= 10000000) {
-      npcSpeech = '哇！超級大戶駕到！千萬級槓桿氣勢驚人，但別忘了每季底要繳 3% 利息喔！';
+      npcSpeech = `哇！超級大戶駕到！千萬級槓桿氣勢驚人，但別忘了每季底要繳 ${ratePctStr} 利息喔！`;
     } else if (s.debt > 0) {
       npcSpeech = `目前您在本行借款 ${formatCurrency(s.debt)}，距離本季結息還有 ${daysLeft} 個交易日，歡迎隨時調度資金。`;
     }
@@ -2247,14 +2559,22 @@
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
         <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
-            <h2 class="text-lg font-extrabold">🏦 富貴商銀・NPC 無上限放款部</h2>
-            <div class="text-xs text-[var(--muted-foreground)]">無額度上限・固定季利率 <strong>0.03 (3%/季)</strong>・借款買股跌 ≥15% 強制平倉</div>
+            <h2 class="text-lg font-extrabold">🏦 富貴商銀・${isUnlimited ? 'NPC 無上限放款部' : 'NPC 信用放款部'}</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">${isUnlimited ? '無額度上限' : `授信上限：總淨資產 <strong>${capMult} 倍</strong>（隨政策浮動）`}・目前季利率 <strong>${ratePctStr}/季</strong></div>
           </div>
-          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">關閉</button>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0 whitespace-nowrap">關閉</button>
         </div>
 
+        ${
+          bp.code !== 'normal' && bp.banner
+            ? `<div class="px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                bp.tone === 'up' ? 'bg-rose-500/12 border-rose-500/40 text-rose-300' : 'bg-emerald-500/12 border-emerald-500/40 text-emerald-300'
+              }"><span>${bp.banner}</span><span class="font-mono shrink-0">剩 ${bp.daysLeft} 日</span></div>`
+            : ''
+        }
+
         <div class="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-500 leading-relaxed">
-          ⚠️ <strong>借貸風控條款</strong>：凡有銀行借款期間買進之個股，自借貸買入均價下跌達 <strong>15% 以上</strong>將自動強制平倉並優先償還本行借款；清償全數借款後即解除強平監控。
+          ⚠️ <strong>借貸風控條款</strong>：凡有銀行借款期間買進之標的，自借貸買入均價下跌達 <strong>15% 以上</strong>將自動強制平倉並優先償還本行借款；清償全數借款後即解除強平監控。
         </div>
 
         <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
@@ -2274,25 +2594,29 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">目前負債總額</div>
-            <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(s.debt)}</div>
+            <div class="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(s.debt)}</div>
           </div>
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
-            <div class="text-[var(--muted-foreground)]">本季預估利息 (3%)</div>
-            <div class="text-base font-bold font-mono tabular-nums mt-0.5 ${estInt > 0 ? 'text-amber-500' : ''}">${formatCurrency(estInt)}</div>
+            <div class="text-[var(--muted-foreground)]">尚餘可借額度</div>
+            <div class="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5 text-sky-400">${isUnlimited ? '無上限' : formatCurrency(remLimit)}</div>
           </div>
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] col-span-2 sm:col-span-1">
-            <div class="text-[var(--muted-foreground)]">可用現金 / 淨資產</div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">本季預估利息 (${ratePctStr})</div>
+            <div class="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5 ${estInt > 0 ? 'text-amber-500' : ''}">${formatCurrency(estInt)}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">可用現金 / 淨值</div>
             <div class="font-mono font-bold tabular-nums mt-0.5">${formatCurrency(s.cash)}</div>
-            <div class="text-[var(--muted-foreground)] font-mono tabular-nums">淨值 ${formatCurrency(net)}</div>
+            <div class="text-[var(--muted-foreground)] font-mono tabular-nums text-[11px]">淨值 ${formatCurrency(net)}</div>
           </div>
         </div>
 
         <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
           <div class="flex items-center justify-between text-xs">
-            <span class="font-bold">💰 申請借款（無上限）</span>
+            <span class="font-bold">💰 申請借款（${isUnlimited ? '無上限' : `目前上限 ${capMult}x`}）</span>
             <span class="text-[var(--muted-foreground)]">距季底扣息尚餘 ${daysLeft} 交易日</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
@@ -2302,9 +2626,14 @@
                   `<button data-borrow="${amt}" class="btn-quick-borrow px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition">+${(amt / 10000).toLocaleString()}萬</button>`
               )
               .join('')}
+            ${
+              !isUnlimited && remLimit > 0
+                ? `<button id="btn-borrow-max" class="px-2.5 py-1.5 rounded-lg text-xs font-bold tw-up-bg hover:opacity-85 transition">借滿額度</button>`
+                : ''
+            }
           </div>
           <div class="flex gap-2">
-            <input id="bank-borrow-input" type="number" min="10000" step="10000" value="1000000" class="flex-1 px-3 py-2 rounded-lg text-xs font-mono bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
+            <input id="bank-borrow-input" type="number" min="10000" step="10000" value="${isUnlimited ? 1000000 : Math.min(1000000, Math.max(10000, remLimit))}" class="flex-1 px-3 py-2 rounded-lg text-xs font-mono bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]" />
             <button id="btn-do-borrow" class="px-4 py-2 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">立即借入</button>
           </div>
         </div>
@@ -2341,6 +2670,16 @@
       });
     });
 
+    const borrowMaxBtn = $('btn-borrow-max');
+    if (borrowMaxBtn) {
+      borrowMaxBtn.addEventListener('click', () => {
+        const res = engine.borrowFromBank(engine.getRemainingBorrowLimit());
+        showToast(res.message, res.ok ? 'success' : 'error');
+        saveGame();
+        renderAll();
+      });
+    }
+
     $('btn-do-borrow').addEventListener('click', () => {
       const res = engine.borrowFromBank(Number($('bank-borrow-input').value));
       showToast(res.message, res.ok ? 'success' : 'error');
@@ -2369,6 +2708,213 @@
       showToast(res.message, res.ok ? 'success' : 'error');
       saveGame();
       renderAll();
+    });
+  }
+
+  // 獨立 NPC「房地產（富邸地產）」：成屋收租 ＆ 預售屋 20% 自備款槓桿交易
+  function renderRealEstateModal(container) {
+    const s = engine.state;
+    const hpi = s.housePriceIndex || 100.0;
+    const hpiPct = hpi - 100.0;
+    const owned = s.realEstateOwned || [];
+    const reNetVal = engine.getTotalRealEstateNetValue();
+    const he = s.housingEvent || null;
+    const catalog = REAL_ESTATE_CATALOG || [];
+
+    let npcSpeech =
+      '歡迎來到富邸地產！成屋能每月穩定收租抗通膨，預售屋只要 20% 自備款就能以 5 倍槓桿卡位重劃區，但要留意全台房價指數與房市政策動向喔！';
+    if (he && he.tone === 'up') {
+      npcSpeech = `最近「${he.title.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '')}」讓看屋人潮擠爆接待中心，預售屋漲勢特別有感！`;
+    } else if (he && he.tone === 'down') {
+      npcSpeech = `最近「${he.title.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '')}」壓抑房市買氣，手上有高槓桿預售屋的話要注意風險控管！`;
+    } else if (owned.length > 0) {
+      npcSpeech = `貴賓名下已有 ${owned.length} 戶不動產，總淨值 ${formatCurrency(reNetVal)}，成屋每月底會自動將房租匯入您的現金帳戶！`;
+    }
+
+    container.innerHTML = `
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-3xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+          <div>
+            <h2 class="text-lg font-extrabold">🏠 富邸地產・獨立房地產投資顧問</h2>
+            <div class="text-xs text-[var(--muted-foreground)]">成屋每月自動收租・預售屋 20% 自備款（5x 槓桿）・獨立參考房價指數與房市事件</div>
+          </div>
+          <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0 whitespace-nowrap">關閉</button>
+        </div>
+
+        ${
+          he
+            ? `<div class="px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 flex-wrap ${
+                he.tone === 'up' ? 'bg-rose-500/12 border-rose-500/40 text-rose-300' : 'bg-amber-500/12 border-amber-500/40 text-amber-300'
+              }"><span>${he.title} — ${he.desc}</span><span class="font-mono shrink-0">剩 ${he.daysLeft} 日</span></div>`
+            : ''
+        }
+
+        <!-- NPC 房產顧問對話 -->
+        <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+          <svg width="52" height="52" viewBox="0 0 64 64" class="shrink-0">
+            <circle cx="32" cy="32" r="30" fill="#065f46"/>
+            <circle cx="32" cy="25" r="11" fill="#fed7aa"/>
+            <path d="M21 20 Q32 11 43 20 Q43 25 32 23 Q21 25 21 20 Z" fill="#1e293b"/>
+            <path d="M16 56 C16 42 48 42 48 56" fill="#0f172a"/>
+            <polygon points="32,42 29,52 32,57 35,52" fill="#f59e0b"/>
+            <circle cx="28" cy="25" r="1.5" fill="#0f172a"/>
+            <circle cx="36" cy="25" r="1.5" fill="#0f172a"/>
+            <path d="M27 31 Q32 35 37 31" fill="none" stroke="#9a3412" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <div class="text-xs leading-relaxed">
+            <div class="font-bold mb-0.5">富邸地產首席顧問・林總監</div>
+            <div class="text-[var(--muted-foreground)]">「${npcSpeech}」</div>
+          </div>
+        </div>
+
+        <!-- 房市總覽 4 格 -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">全台房價指數 (HPI)</div>
+            <div class="text-base font-black font-mono tabular-nums mt-0.5 ${twColorClass(hpiPct)}">${hpi.toFixed(2)}</div>
+            <div class="text-[11px] font-mono ${twColorClass(hpiPct)}">${hpiPct >= 0 ? '+' : ''}${hpiPct.toFixed(2)}% (基期100)</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">名下房產淨值</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(reNetVal)}</div>
+            <div class="text-[11px] text-[var(--muted-foreground)]">共持有 ${owned.length} 戶</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">累計房租收入</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5 tw-up">${formatCurrency(s.totalRentIncome || 0)}</div>
+            <div class="text-[11px] text-[var(--muted-foreground)]">成屋每月底發放</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+            <div class="text-[var(--muted-foreground)]">目前可用現金</div>
+            <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(s.cash)}</div>
+            <div class="text-[11px] text-[var(--muted-foreground)]">可融資或售屋變現</div>
+          </div>
+        </div>
+
+        <!-- 已持有房地產 -->
+        <div class="space-y-2">
+          <div class="text-xs font-extrabold">🔑 名下持有物件（${owned.length} 戶）</div>
+          ${
+            owned.length === 0
+              ? `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前尚未持有任何房地產物件，可由下方精選建案進場！</div>`
+              : `<div class="space-y-2">${owned
+                  .map((prop) => {
+                    const val = engine.getRealEstatePropertyValuation(prop);
+                    const isPre = prop.type === 'presale';
+                    const estMonthlyRent = isPre ? 0 : Math.round(prop.currentPrice * prop.monthlyRentRate);
+                    return `
+                    <div class="p-3.5 rounded-xl bg-[var(--background)] border ${isPre ? 'border-amber-500/45' : 'border-emerald-500/40'} flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div class="space-y-1 min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <span class="px-2 py-0.5 rounded font-bold ${isPre ? 'tw-short-soft' : 'bg-emerald-500/15 text-emerald-400'}">${isPre ? '🏗️ 預售屋・5x槓桿' : '🏠 成屋收租'}</span>
+                          <span class="font-extrabold text-sm">${prop.name}</span>
+                          <span class="text-[var(--muted-foreground)]">${prop.area}</span>
+                        </div>
+                        <div class="font-mono text-[var(--muted-foreground)]">
+                          購入總價 ${formatCurrency(prop.purchasePrice)} ➔ 現價 <strong class="text-[var(--foreground)]">${formatCurrency(prop.currentPrice)}</strong>
+                        </div>
+                        <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>立即處分實收：<strong class="font-mono text-[var(--foreground)]">${formatCurrency(val.netValue)}</strong></span>
+                          <span>淨損益：<strong class="font-mono ${twColorClass(val.pnl)}">${val.pnl >= 0 ? '+' : ''}${formatCurrency(val.pnl)} (${formatPct(val.pnlPct)})</strong></span>
+                          ${
+                            isPre
+                              ? `<span class="text-amber-400 font-semibold">⏳ 剩 ${prop.deliveryDaysLeft} 交易日完工交屋</span>`
+                              : `<span class="text-emerald-400 font-semibold">💰 月租 ≈ ${formatCurrency(estMonthlyRent)}（已收 ${formatCurrency(prop.totalRentCollected || 0)}）</span>`
+                          }
+                        </div>
+                      </div>
+                      <button data-sell-re="${prop.uid}" class="btn-sell-re px-3.5 py-2 rounded-xl text-xs font-bold tw-down-bg hover:opacity-85 shrink-0">${isPre ? '換約轉售' : '售出成屋'}</button>
+                    </div>`;
+                  })
+                  .join('')}</div>`
+          }
+        </div>
+
+        <!-- 市場精選物件（3 成屋 + 2 預售屋） -->
+        <div class="space-y-2">
+          <div class="text-xs font-extrabold">🏗️ 精選掛牌物件（成屋 ＆ 預售屋）</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${catalog
+              .map((item) => {
+                const curP = (s.realEstatePrices || {})[item.id] || item.basePrice;
+                const diffPct = ((curP - item.basePrice) / item.basePrice) * 100;
+                const isPre = item.type === 'presale';
+                const cashNeeded = isPre
+                  ? Math.round(curP * item.downPaymentRatio)
+                  : curP + Math.round(curP * RE_BUY_FEE_RATE);
+                const canAfford = s.cash >= cashNeeded;
+                const estRent = isPre ? 0 : Math.round(curP * item.monthlyRentRate);
+
+                return `
+                <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] flex flex-col justify-between gap-2.5 text-xs">
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-1.5">
+                      <span class="px-2 py-0.5 rounded font-bold ${isPre ? 'tw-short-soft' : 'bg-emerald-500/15 text-emerald-400'}">${isPre ? '🏗️ 預售屋（20%自備）' : '🏠 成屋（每月收租）'}</span>
+                      <span class="font-mono font-bold ${twColorClass(diffPct)}">${formatPct(diffPct)}</span>
+                    </div>
+                    <div class="font-extrabold text-sm">${item.name}</div>
+                    <div class="text-[11px] text-[var(--muted-foreground)]">${item.area}・${item.desc}</div>
+                  </div>
+                  <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
+                    <div class="flex items-center justify-between font-mono">
+                      <span class="text-[var(--muted-foreground)]">目前總價</span>
+                      <strong class="text-sm">${formatCurrency(curP)}</strong>
+                    </div>
+                    <div class="flex items-center justify-between font-mono">
+                      <span class="text-[var(--muted-foreground)]">${isPre ? '進場自備款 (20%)' : '含 1.5% 規費總額'}</span>
+                      <strong class="${canAfford ? 'text-[var(--foreground)]' : 'text-[var(--error)]'}">${formatCurrency(cashNeeded)}</strong>
+                    </div>
+                    <div class="text-[11px] text-[var(--muted-foreground)]">
+                      ${
+                        isPre
+                          ? `完工期 ${item.deliveryDays} 交易日・換約費 1.5%・對房市事件高度敏感`
+                          : `預估月租金 ${formatCurrency(estRent)}/月・售屋仲介費 2%`
+                      }
+                    </div>
+                    <button data-buy-re="${item.id}" class="btn-buy-re w-full py-2 rounded-xl text-xs font-bold ${
+                      canAfford
+                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90'
+                        : 'bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed'
+                    }" ${canAfford ? '' : 'disabled'}>
+                      ${canAfford ? (isPre ? '🏗️ 簽約買進預售屋' : '🏠 立即買進成屋') : '現金不足（可先至銀行借貸）'}
+                    </button>
+                  </div>
+                </div>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      </div>`;
+
+    $('btn-modal-close').addEventListener('click', () => {
+      ui.activeModal = engine.state.status === 'premarket' ? 'paper' : null;
+      renderAll();
+    });
+
+    container.querySelectorAll('.btn-buy-re').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = engine.buyRealEstate(btn.dataset.buyRe);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll('.btn-sell-re').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = engine.sellRealEstate(btn.dataset.sellRe);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        if (engine.state.status === 'bankrupt') {
+          recordOutcomeToLeaderboard('bankrupt');
+          ui.activeModal = 'bankrupt';
+        }
+        saveGame();
+        renderAll();
+      });
     });
   }
 
@@ -2434,7 +2980,7 @@
               </div>`
               : `
               <div class="text-xs text-[var(--muted-foreground)] leading-relaxed p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
-                執勤期間將專心維護治安（暫停手動看盤），您的多空留倉仍隨台股歷史走勢波動，月底小道消息與季底 3% 利息也會準時結算。累計已領警薪：<strong>${formatCurrency(s.totalPoliceIncome)}</strong>（共 ${s.policeDaysWorked} 日）。
+                執勤期間將專心維護治安（暫停手動看盤），您的多空留倉與房產仍隨市場波動，月底小道消息、房租收益與季底利息也會準時結算。累計已領警薪：<strong>${formatCurrency(s.totalPoliceIncome)}</strong>（共 ${s.policeDaysWorked} 日）。
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button id="btn-work-month" class="p-3.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-left hover:opacity-90 transition">
@@ -2526,7 +3072,20 @@
         done += 1;
         salaryTotal += res.salaryEarned;
         res.events.forEach((ev) => {
-          if (ev.type === 'rumor' || ev.type === 'interest' || ev.type === 'month_end' || ev.type === 'day_short_force_cover') {
+          if (
+            [
+              'rumor',
+              'interest',
+              'month_end',
+              'day_short_force_cover',
+              'day_long_force_close',
+              'rent',
+              'realestate_delivery',
+              'bank_policy',
+              'broker_policy',
+              'housing_event',
+            ].includes(ev.type)
+          ) {
             highlights.push(ev.text);
           }
         });
@@ -2626,8 +3185,8 @@
             <div class="text-[var(--muted-foreground)]">${r.winRate !== null ? `平倉勝率 ${r.winRate.toFixed(0)}%` : '無平倉紀錄'}</div>
           </div>
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
-            <div class="text-[var(--muted-foreground)]">警薪 / 息與券費</div>
-            <div class="font-mono font-bold mt-0.5 tw-up">+${formatCurrency(r.policeIncome)}</div>
+            <div class="text-[var(--muted-foreground)]">租金＋警薪 / 息券費</div>
+            <div class="font-mono font-bold mt-0.5 tw-up">+${formatCurrency(r.policeIncome + (r.rentIncome || 0))}</div>
             <div class="font-mono text-amber-500">費 -${formatCurrency(r.interestPaid + (r.brokerFeePaid || 0))}</div>
           </div>
         </div>
@@ -2683,9 +3242,10 @@
       renderAll();
     });
     $('btn-annual-restart').addEventListener('click', () => {
-      clearSavedGame();
-      engine.createNewGame();
-      saveGame();
+      const mode = engine.state.gameMode || ui.selectedMode || 'normal';
+      clearSavedGame(mode);
+      engine.createNewGame({ mode });
+      saveGame(true);
       ui.gameView = 'market';
       ui.activeModal = 'paper';
       renderAll();
@@ -2730,15 +3290,17 @@
       </div>`;
 
     $('btn-bankrupt-restart').addEventListener('click', () => {
-      clearSavedGame();
-      engine.createNewGame();
-      saveGame();
+      const mode = engine.state.gameMode || ui.selectedMode || 'normal';
+      clearSavedGame(mode);
+      engine.createNewGame({ mode });
+      saveGame(true);
       ui.gameView = 'market';
       ui.activeModal = 'paper';
       renderAll();
     });
     $('btn-bankrupt-home').addEventListener('click', () => {
-      clearSavedGame();
+      const mode = engine.state.gameMode || ui.selectedMode || 'normal';
+      clearSavedGame(mode);
       ui.screen = 'landing';
       ui.lbTab = 'bankrupt';
       ui.activeModal = 'friends';
@@ -3277,13 +3839,14 @@
   }
 
   function renderConfirmResetModal(container) {
-    const info = peekSavedGameSummary();
+    const modeLabel = ui.selectedMode === 'leek' ? '🥬 韭留美模式' : '一般模式';
+    const info = peekSavedGameSummary(ui.selectedMode);
     container.innerHTML = `
       <div class="modal-sheet-enter bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
         <div class="space-y-1">
-          <h2 class="text-lg font-black">🔄 重製遊戲進度</h2>
+          <h2 class="text-lg font-black">🔄 重製遊戲進度（${modeLabel}）</h2>
           <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
-            確定要放棄目前存檔，重新以 <strong>$1,000,000</strong> 展開全新第 1 年嗎？
+            確定要放棄目前「${modeLabel}」存檔，重新以 <strong>$1,000,000</strong> 展開全新第 1 年嗎？
           </div>
         </div>
         ${
@@ -3306,11 +3869,11 @@
       renderModals();
     });
     $('btn-reset-confirm').addEventListener('click', () => {
-      clearSavedGame();
+      clearSavedGame(ui.selectedMode);
       ui.sessionActive = false;
       ui.activeModal = null;
       syncLandingResetButton();
-      showToast('已重製遊戲進度，重新以 100 萬展開第 1 年！', 'info');
+      showToast(`已重製「${modeLabel}」進度，重新以 100 萬展開第 1 年！`, 'info');
       enterGameFromLanding(true);
     });
   }
@@ -3318,14 +3881,28 @@
   // ---------------- 全域事件綁定 ----------------
 
   function bindEvents() {
-    // 初始首頁按鈕：開市（單點繼續遊戲）、旁附返回重製鈕（重製遊戲）、好友積分、右上角三橫線選單
+    // 初始首頁按鈕：開市（單點繼續遊戲）、旁附返回重製鈕（重製遊戲）、模式切換（一般 ⇄ 韭留美）、好友積分、右上角三橫線選單
     $('btn-landing-open-market').addEventListener('click', () => enterGameFromLanding(false));
     const resetBtn = $('btn-landing-reset');
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
-        if (!hasSavedGame()) return;
+        if (!hasSavedGame(ui.selectedMode)) return;
         ui.activeModal = 'confirm_reset';
         renderModals();
+      });
+    }
+    const modeNormalBtn = $('btn-mode-normal');
+    const modeLeekBtn = $('btn-mode-leek');
+    if (modeNormalBtn) {
+      modeNormalBtn.addEventListener('click', () => {
+        ui.selectedMode = 'normal';
+        syncLandingResetButton();
+      });
+    }
+    if (modeLeekBtn) {
+      modeLeekBtn.addEventListener('click', () => {
+        ui.selectedMode = 'leek';
+        syncLandingResetButton();
       });
     }
     $('btn-landing-friends').addEventListener('click', () => {
@@ -3339,7 +3916,7 @@
       renderModals();
     });
 
-    // 主遊戲頂部按鈕
+    // 主遊戲頂部按鈕與 6 大 NPC 入口
     $('btn-go-home').addEventListener('click', goToLandingScreen);
     $('btn-open-paper').addEventListener('click', () => {
       ui.activeModal = 'paper';
@@ -3357,6 +3934,13 @@
       ui.activeModal = 'bank';
       renderModals();
     });
+    const reBtn = $('btn-open-realestate');
+    if (reBtn) {
+      reBtn.addEventListener('click', () => {
+        ui.activeModal = 'realestate';
+        renderModals();
+      });
+    }
     $('btn-open-police').addEventListener('click', () => {
       ui.policeSummary = null;
       ui.activeModal = 'police';
@@ -3429,12 +4013,15 @@
       renderAll();
     });
 
-    // 12 檔分頁與「列表／折線圖」切換鈕
-    ['all', 'holdings', 'log'].forEach((t) => {
-      $(`tab-left-${t}`).addEventListener('click', () => {
-        ui.leftTab = t;
-        renderMarketStocksPanel();
-      });
+    // 15 檔分頁與「列表／折線圖」切換鈕
+    ['all', 'stocks', 'macro', 'holdings', 'log'].forEach((t) => {
+      const el = $(`tab-left-${t}`);
+      if (el) {
+        el.addEventListener('click', () => {
+          ui.leftTab = t;
+          renderMarketStocksPanel();
+        });
+      }
     });
     $('btn-view-list').addEventListener('click', () => {
       ui.marketViewMode = 'list';
@@ -3561,11 +4148,13 @@
             const held = s.holdings[stId] ? s.holdings[stId].shares : 0;
             targetShares = Math.floor(held * factor);
           } else if (ui.orderSide === 'day_long' || ui.orderSide === 'day_short') {
-            const avail = engine.getShortMarginAvailable() * factor;
-            targetShares = Math.floor(avail / Math.max(1, price));
+            const rawAvail = engine.getShortMarginAvailable();
+            const safeAvail = Number.isFinite(rawAvail) ? rawAvail : Math.max(5000000, engine.getNetAssets() * 10);
+            targetShares = Math.floor((safeAvail * factor) / Math.max(1, price));
           } else {
             const pool = s.borrowedPool[stId] || 0;
-            const byMargin = Math.floor(engine.getShortMarginAvailable() / Math.max(1, price));
+            const rawAvail = engine.getShortMarginAvailable();
+            const byMargin = Number.isFinite(rawAvail) ? Math.floor(rawAvail / Math.max(1, price)) : pool;
             targetShares = Math.floor(Math.min(pool, byMargin) * factor);
           }
 
@@ -3688,7 +4277,7 @@
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (ui.policeWorking) return;
-        if (['confirm_reset', 'landing_menu', 'friends', 'rumors', 'broker', 'bank', 'police', 'share_code', 'import_friend'].includes(ui.activeModal)) {
+        if (['confirm_reset', 'landing_menu', 'friends', 'rumors', 'broker', 'bank', 'realestate', 'police', 'share_code', 'import_friend'].includes(ui.activeModal)) {
           ui.policeSummary = null;
           ui.gmailEditing = false;
           ui.activeModal = ui.screen === 'game' && engine.state.status === 'premarket' ? 'paper' : null;

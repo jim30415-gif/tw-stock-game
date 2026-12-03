@@ -11,18 +11,34 @@ const MINUTES_PER_DAY = 270; // 09:00 ~ 13:30
 const REAL_SECONDS_PER_DAY = 300; // 5 分鐘 = 300 秒
 
 const INITIAL_CASH = 1000000; // 100 萬元
-const QUARTERLY_LOAN_RATE = 0.03; // 季利率 0.03 (3%)
+const QUARTERLY_LOAN_RATE = 0.03; // 預設季利率 0.03 (3%)
+const DEFAULT_BANK_LOAN_CAP_MULT = 5.0; // 預設銀行融資額度 = 總淨資產 × 5
 const MONTHLY_POLICE_SALARY = 70000; // 警察月薪 7 萬元
 const DAILY_POLICE_SALARY = MONTHLY_POLICE_SALARY / TRADING_DAYS_PER_MONTH; // 3,500 元/日
 const FEE_RATE = 0.001425; // 手續費 0.1425%
 const MIN_FEE = 20;
-const SELL_TAX_RATE = 0.003; // 一般賣出證交稅 0.3%
+const SELL_TAX_RATE = 0.003; // 一般現股賣出證交稅 0.3%
 const DAY_TRADE_TAX_RATE = 0.0015; // 現股當沖（做多／放空）證交稅減半 0.15%
 const BORROW_SETUP_FEE_RATE = 0.0005; // 券商借券一次手續費 0.05%
 const DAILY_BORROW_FEE_RATE = 0.0002; // 借券日息 0.02%/日
-const SHORT_LEVERAGE_CAP = 3.0; // 當沖／放空總名目市值上限 = 淨資產 × 3
+const SHORT_LEVERAGE_CAP = 3.0; // 預設當沖／放空總名目市值上限 = 淨資產 × 3
 const LOAN_FORCE_LIQUIDATION_DROP = 0.15; // 借款買進個股下跌達 15% 以上強制平倉
 const RUMOR_TRUE_PROB = 0.80; // 小道消息 80% 真 / 20% 假
+const RE_BUY_FEE_RATE = 0.015; // 成屋買進契稅與代書規費 1.5%
+const RE_SELL_FEE_RATE = 0.02; // 成屋售出仲介費 2%
+const RE_PRESALE_TRANSFER_FEE = 0.015; // 預售屋換約轉售手續費 1.5%
+
+function getAssetSellTaxRate(stock, isDayTrade = false) {
+  if (stock && typeof stock.sellTaxRate === 'number') {
+    if (isDayTrade && typeof stock.dayTradeTaxRate === 'number') return stock.dayTradeTaxRate;
+    return stock.sellTaxRate;
+  }
+  return isDayTrade ? DAY_TRADE_TAX_RATE : SELL_TAX_RATE;
+}
+
+function isEquityStock(stock) {
+  return !stock || !stock.assetType || stock.assetType === 'stock';
+}
 
 // ---------------- 台股升降單位與漲跌停計算 ----------------
 
@@ -109,7 +125,7 @@ function clamp(v, lo, hi) {
 
 // ---------------- 預先生成年度四個打亂歷史季走勢 ----------------
 
-function selectShuffledYearQuarters(dataLib, excludeIds = []) {
+function selectShuffledYearQuarters(dataLib, excludeIds = [], gameMode = 'normal', yearNum = 1) {
   const all = dataLib.HISTORICAL_QUARTERS;
   const freshPool = all.filter((q) => !excludeIds.includes(q.id));
   const pool = freshPool.length >= 8 ? freshPool : all;
@@ -124,13 +140,11 @@ function selectShuffledYearQuarters(dataLib, excludeIds = []) {
   const fallbackPool = shuffleArray(all);
 
   // 確保每年四季隨機打亂不同歷史年份，但不會把多場跨年代股災硬堆在同一年度導致大盤異常腰斬
-  // - 單年最多 1 季極端股災（crash），且多數年份兼具多頭與修正起伏（2~3 季偏多 + 1~2 季偏空／震盪）
   const picked = [];
   const usedIds = new Set();
   const usedYears = new Set();
 
   const takeOne = (primaryList, secondaryList = fallbackPool) => {
-    // 優先選取不同歷史年份且尚未選過的季度
     let found = primaryList.find((q) => !usedIds.has(q.id) && !usedYears.has(q.year));
     if (!found) found = primaryList.find((q) => !usedIds.has(q.id));
     if (!found) found = secondaryList.find((q) => !usedIds.has(q.id) && !usedYears.has(q.year));
@@ -142,21 +156,32 @@ function selectShuffledYearQuarters(dataLib, excludeIds = []) {
     }
   };
 
+  // 隱藏模式（韭留美模式）第 1 年：前兩季先安排多頭行情養肥信心，後半段進入收割期
+  if (gameMode === 'leek' && yearNum === 1) {
+    const strongBulls = shuffleArray(pool.filter((q) => q.regime === 'strong_bull' || q.regime === 'bull'));
+    takeOne(strongBulls, bullPool);
+    takeOne(strongBulls, bullPool);
+    takeOne(crashPool, bearPool);
+    takeOne(bearPool, crashPool);
+    while (picked.length < QUARTERS_PER_YEAR) takeOne(fallbackPool);
+    return picked;
+  }
+
   const roll = Math.random();
-  if (roll < 0.38) {
+  if (roll < 0.34) {
     // 偏多行情年：3 季多頭 + 1 季修正／震盪（偶爾含 1 季急殺）
     takeOne(bullPool);
     takeOne(bullPool);
     takeOne(bullPool);
-    takeOne(Math.random() < 0.25 ? crashPool : bearPool, bearPool);
-  } else if (roll < 0.82) {
+    takeOne(Math.random() < 0.28 ? crashPool : bearPool, bearPool);
+  } else if (roll < 0.78) {
     // 平衡多空年：2 季多頭 + 2 季修正／震盪（不含雙股災）
     takeOne(bullPool);
     takeOne(bullPool);
     takeOne(bearPool);
     takeOne(bearPool, bullPool);
   } else {
-    // 震盪修正年：2 季多頭 + 1 季急殺股災 + 1 季溫和修正（單年仍貼近真實台股空頭年幅度，不會 15000 崩到 5000）
+    // 空頭震盪年：2 季多頭 + 1 季急殺股災 + 1 季空頭修正
     takeOne(bullPool);
     takeOne(bullPool);
     takeOne(crashPool, bearPool);
@@ -173,18 +198,18 @@ function selectShuffledYearQuarters(dataLib, excludeIds = []) {
 
 function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaiex = 14800.0) {
   const stocks = dataLib.TW_STOCKS_BASE;
-  const weights = stocks.map((s) => s.weight);
+  const weights = stocks.map((s) => s.weight || 0);
   const weightSum = weights.reduce((a, b) => a + b, 0);
   const normWeights = weights.map((w) => w / weightSum);
 
-  // 標準化 beta 與對數 alpha（精準消除 Jensen 不等式負向漂移），確保僅複製歷史季度漲跌比例
+  // 標準化 beta 與對數 alpha（僅針對 weight > 0 之 12 檔權值股，確保 TAIEX 精準貼合歷史季漲跌比例）
   const weightedBeta = stocks.reduce((acc, s, i) => acc + normWeights[i] * s.beta, 0);
   const rawAlphas = stocks.map((s) => clamp(historicalQuarter.stockAlpha[s.id] || 0, -0.55, 1.40));
   const weightedFactor = rawAlphas.reduce((acc, a, i) => acc + normWeights[i] * (1 + a), 0);
   const logShift = Math.log(Math.max(0.25, weightedFactor));
 
-  const effBetas = stocks.map((s) => s.beta / weightedBeta);
-  const quarterAlphaLogs = rawAlphas.map((a) => Math.log(1 + a) - logShift);
+  const effBetas = stocks.map((s) => (isEquityStock(s) ? s.beta / weightedBeta : s.beta));
+  const quarterAlphaLogs = rawAlphas.map((a, i) => (isEquityStock(stocks[i]) ? Math.log(1 + a) - logShift : 0));
   const effAlphas = quarterAlphaLogs.map((lg) => Math.exp(lg) - 1);
 
   // 1) 生成每日大盤目標對數報酬（每 20 日嚴格對齊真實歷史月份漲跌比例）
@@ -203,7 +228,6 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaie
     for (let d = 0; d < TRADING_DAYS_PER_MONTH; d++) {
       dailyMarketLog.push(clamp(raw[d] - rawMean + targetMean, -0.065, 0.065));
     }
-    // 再微調一次殘差避免 clamp 造成偏差
     const sliceStart = m * TRADING_DAYS_PER_MONTH;
     const actualSum = dailyMarketLog
       .slice(sliceStart, sliceStart + TRADING_DAYS_PER_MONTH)
@@ -218,12 +242,45 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaie
     }
   }
 
-  // 2) 生成每檔個股 60 天的每日對數報酬、事件與籌碼
+  // 2) 生成每檔標的 60 天的每日對數報酬、事件與籌碼（區分個股 / 指數ETF / 黃金 / 美債）
   const stockDailyLogs = {};
   const stockDayMeta = {};
+  const isRateHikeYear = historicalQuarter.id === '2022_Q2' || historicalQuarter.id === '2022_Q3';
+  const isCrashRegime = historicalQuarter.regime === 'crash';
+  const isBearRegime = historicalQuarter.regime === 'bear';
+
   stocks.forEach((s, idx) => {
     stockDailyLogs[s.id] = new Array(DAYS_PER_QUARTER).fill(0);
     stockDayMeta[s.id] = new Array(DAYS_PER_QUARTER).fill(null);
+
+    if (s.assetType === 'etf') {
+      // 指數型 ETF：緊密追蹤台股大盤，僅保留極低追蹤誤差
+      for (let d = 0; d < DAYS_PER_QUARTER; d++) {
+        const trackNoise = gaussianRandom() * 0.0014;
+        stockDailyLogs[s.id][d] = clamp(dailyMarketLog[d] + trackNoise, -0.095, 0.095);
+        stockDayMeta[s.id][d] = { companyEvent: null, overnightTrap: false, pattern: 'choppy' };
+      }
+      return;
+    }
+
+    if (s.assetType === 'gold' || s.assetType === 'bond') {
+      // 黃金：股災／動盪期避險上攻、平常抗通膨溫和震盪
+      // 美債：股災避險大漲、暴力升息期大跌（且盤中還會即時反映央行升／降息隨機事件！）
+      let targetQRet = 0.014;
+      if (s.assetType === 'gold') {
+        targetQRet = isCrashRegime ? 0.085 : isBearRegime ? 0.042 : historicalQuarter.regime === 'choppy' ? 0.028 : 0.012;
+      } else {
+        targetQRet = isRateHikeYear ? -0.095 : isCrashRegime ? 0.082 : isBearRegime ? 0.032 : 0.008;
+      }
+      const dailyTarget = Math.log(1 + targetQRet) / DAYS_PER_QUARTER;
+      const noiseVol = s.baseVol * (s.assetType === 'gold' ? 0.70 : 0.60);
+      for (let d = 0; d < DAYS_PER_QUARTER; d++) {
+        const mktLink = s.assetType === 'gold' ? -0.18 * dailyMarketLog[d] : (isRateHikeYear ? 0.22 : -0.24) * dailyMarketLog[d];
+        stockDailyLogs[s.id][d] = clamp(dailyTarget + mktLink + gaussianRandom() * noiseVol, -0.085, 0.085);
+        stockDayMeta[s.id][d] = { companyEvent: null, overnightTrap: false, pattern: 'choppy' };
+      }
+      return;
+    }
 
     const quarterAlphaLog = quarterAlphaLogs[idx];
     const monthlyAlphaLog = quarterAlphaLog / MONTHS_PER_QUARTER;
@@ -270,7 +327,6 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaie
     prevReturns[s.id] = 0;
   });
 
-  // 預先計算每日目標累計對數指數位置，用於消除跳動單位四捨五入造成的系統性漂移
   const cumTargetMarketLog = new Array(DAYS_PER_QUARTER).fill(0);
   for (let d = 0; d < DAYS_PER_QUARTER; d++) {
     cumTargetMarketLog[d] = (d > 0 ? cumTargetMarketLog[d - 1] : 0) + dailyMarketLog[d];
@@ -299,14 +355,14 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaie
     stocks.forEach((s, idx) => {
       const prevClose = runningPrices[s.id];
       const limits = getDailyLimits(prevClose);
-      let plannedLog = clamp(stockDailyLogs[s.id][d] + driftCorrection, -0.098, 0.098);
+      const applyDrift = isEquityStock(s) || s.assetType === 'etf' ? driftCorrection : 0;
+      let plannedLog = clamp(stockDailyLogs[s.id][d] + applyDrift, -0.098, 0.098);
       const meta = stockDayMeta[s.id][d];
 
-      // 隔日沖邏輯：如果昨天大漲 >= 3.2%，高隔日沖傾向股有機率今天遭隔日沖開高倒貨！
-      // 僅於季末前 4 日以前觸發，並 100% 於後續交易日自然回補，避免侵蝕歷史季漲跌比例
+      // 隔日沖邏輯（僅套用於一般台股個股，ETF／黃金／美債不適用隔日沖鎖碼）
       const yesterdayRet = prevReturns[s.id];
       let overnightTrap = false;
-      if (d > 0 && d <= DAYS_PER_QUARTER - 4 && yesterdayRet >= 0.032 && Math.random() < s.dayTradeAffinity * 0.52) {
+      if (isEquityStock(s) && d > 0 && d <= DAYS_PER_QUARTER - 4 && yesterdayRet >= 0.032 && Math.random() < s.dayTradeAffinity * 0.52) {
         overnightTrap = true;
         meta.overnightTrap = true;
         const dumpShock = -(0.025 + Math.random() * 0.045);
@@ -483,8 +539,8 @@ function buildQuarterSchedule(dataLib, historicalQuarter, startPrices, startTaie
   };
 }
 
-function buildYearSchedule(dataLib, startPrices, startTaiex = 14800.0, excludeQuarterIds = []) {
-  const chosenQuarters = selectShuffledYearQuarters(dataLib, excludeQuarterIds);
+function buildYearSchedule(dataLib, startPrices, startTaiex = 14800.0, excludeQuarterIds = [], gameMode = 'normal', yearNum = 1) {
+  const chosenQuarters = selectShuffledYearQuarters(dataLib, excludeQuarterIds, gameMode, yearNum);
   const quarters = [];
   let cursorPrices = { ...startPrices };
   let cursorTaiex = startTaiex;
@@ -508,22 +564,24 @@ function buildYearSchedule(dataLib, startPrices, startTaiex = 14800.0, excludeQu
 // ---------------- 盤前財經早報生成（絕不說謊，但會隱藏關鍵資訊！） ----------------
 
 function generateMorningPaper(dataLib, state, dayPlan) {
-  const stocks = dataLib.TW_STOCKS_BASE;
+  const stocks = dataLib.TW_STOCKS_BASE.filter((s) => isEquityStock(s));
   const mktRet = dayPlan.marketRet;
   const source = pickRandom(dataLib.MORNING_PAPER_SOURCES);
+  const isLeekHarvest = state && state.gameMode === 'leek' && state.leekState && state.leekState.phase === 'harvest';
+  const misleadProb = isLeekHarvest ? 0.90 : 0.52;
 
   // 1) 大盤頭版：約 50% 機率「真話藏雷」（表面方向與實際盤勢相反）
   let macroPick;
   let macroMisleading = false;
   if (mktRet <= -0.0055) {
-    if (Math.random() < 0.52) {
+    if (Math.random() < misleadProb) {
       macroPick = pickRandom(dataLib.MACRO_NEWS_TEMPLATES.bullish_surface_bear_reality);
       macroMisleading = true;
     } else {
       macroPick = pickRandom(dataLib.MACRO_NEWS_TEMPLATES.bearish_aligned);
     }
   } else if (mktRet >= 0.0055) {
-    if (Math.random() < 0.52) {
+    if (Math.random() < misleadProb) {
       macroPick = pickRandom(dataLib.MACRO_NEWS_TEMPLATES.bearish_surface_bull_reality);
       macroMisleading = true;
     } else {
@@ -565,14 +623,14 @@ function generateMorningPaper(dataLib, state, dayPlan) {
       brief = pickUniqueBrief('company_issue_hidden', stock);
       misleading = true;
     } else if (plan.actualRet < -0.015) {
-      if (Math.random() < 0.52) {
+      if (Math.random() < misleadProb) {
         brief = pickUniqueBrief('good_news_dump', stock);
         misleading = true;
       } else {
         brief = pickUniqueBrief('true_catalyst_down', stock);
       }
     } else if (plan.actualRet > 0.015) {
-      if (Math.random() < 0.50) {
+      if (Math.random() < misleadProb) {
         brief = pickUniqueBrief('bad_news_rally', stock);
         misleading = true;
       } else {
@@ -757,12 +815,13 @@ function generateIntradayData(dataLib, dayPlan) {
     series[s.id] = { prices, volumes };
   });
 
-  // 同步計算每分鐘加權指數走勢
-  const weightSum = stocks.reduce((acc, s) => acc + s.weight, 0);
+  // 同步計算每分鐘加權指數走勢（僅由 weight > 0 之 12 檔權值股計算，不受黃金／美債／ETF 影響）
+  const weightSum = stocks.reduce((acc, s) => acc + (s.weight || 0), 0);
   const taiexRel = new Array(MINUTES_PER_DAY + 1).fill(1);
   for (let t = 0; t <= MINUTES_PER_DAY; t++) {
     let weightedRatio = 0;
     stocks.forEach((s) => {
+      if (!(s.weight > 0)) return;
       const prev = dayPlan.stocks[s.id].prevClose;
       weightedRatio += (s.weight / weightSum) * (series[s.id].prices[t] / prev);
     });
@@ -774,10 +833,20 @@ function generateIntradayData(dataLib, dayPlan) {
 
 // ---------------- 80% 真 / 20% 假 小道消息生成與驗證 ----------------
 
-function generateMonthlyRumor(dataLib, targetYear, targetQuarter, targetMonthInQuarter, monthSummary, idCounter, isCurrentPeriod = false) {
-  const isTrue = Math.random() < RUMOR_TRUE_PROB;
+function generateMonthlyRumor(
+  dataLib,
+  targetYear,
+  targetQuarter,
+  targetMonthInQuarter,
+  monthSummary,
+  idCounter,
+  isCurrentPeriod = false,
+  trueProbOverride = null
+) {
+  const trueProb = typeof trueProbOverride === 'number' ? trueProbOverride : RUMOR_TRUE_PROB;
+  const isTrue = Math.random() < trueProb;
   const source = pickRandom(dataLib.RUMOR_SOURCES);
-  const stocks = dataLib.TW_STOCKS_BASE;
+  const stocks = dataLib.TW_STOCKS_BASE.filter((s) => isEquityStock(s));
   const timeWord = isCurrentPeriod ? '本月' : '下個月';
 
   // 決定這次小道消息聚焦「個股」或「大盤」(68% 個股 / 32% 大盤)
@@ -805,7 +874,7 @@ function generateMonthlyRumor(dataLib, targetYear, targetQuarter, targetMonthInQ
         predictedDir = chosen.ret >= 0 ? 'up' : 'down';
       }
     } else {
-      // 20% 假消息：把實際表現相反的方向說得頭頭是道！
+      // 假消息：把實際表現相反的方向說得頭頭是道！
       if (Math.random() < 0.55) {
         chosen = Math.random() < 0.7 ? worst : secondWorst;
         predictedDir = 'up'; // 其實會跌卻報飆股明牌
@@ -871,10 +940,19 @@ function generateMonthlyRumor(dataLib, targetYear, targetQuarter, targetMonthInQ
   }
 }
 
-function generateQuarterlyRumor(dataLib, targetYear, targetQuarter, quarterSched, idCounter, isCurrentPeriod = false) {
-  const isTrue = Math.random() < RUMOR_TRUE_PROB;
+function generateQuarterlyRumor(
+  dataLib,
+  targetYear,
+  targetQuarter,
+  quarterSched,
+  idCounter,
+  isCurrentPeriod = false,
+  trueProbOverride = null
+) {
+  const trueProb = typeof trueProbOverride === 'number' ? trueProbOverride : RUMOR_TRUE_PROB;
+  const isTrue = Math.random() < trueProb;
   const source = pickRandom(dataLib.RUMOR_SOURCES);
-  const stocks = dataLib.TW_STOCKS_BASE;
+  const stocks = dataLib.TW_STOCKS_BASE.filter((s) => isEquityStock(s));
   const qWord = isCurrentPeriod ? '本季' : '下一季';
 
   const qRet = quarterSched.quarterMarketReturn;
@@ -900,7 +978,7 @@ function generateQuarterlyRumor(dataLib, targetYear, targetQuarter, quarterSched
     else if (qRet <= -0.02) macroClaim = '偏空逆風整理，大盤容易走跌，操作務必保守防禦';
     else macroClaim = '大盤劇烈洗盤震盪，個股表現將出現極端兩極化';
   } else {
-    // 20% 假季度情報：方向顛倒、強弱族群互換！
+    // 假季度情報：方向顛倒、強弱族群互換！
     predictedDir = qRet >= 0 ? 'down' : 'up';
     focusWinners = realLosers;
     focusLosers = realWinners;
@@ -932,12 +1010,40 @@ function generateQuarterlyRumor(dataLib, targetYear, targetQuarter, quarterSched
   };
 }
 
-// ---------------- 模擬五檔報價 ----------------
+// ---------------- 模擬五檔報價（支援漲停鎖死／跌停鎖死真實買賣失衡盤口） ----------------
 
-function buildOrderBook(price, prevClose, volumeToday) {
+function buildOrderBook(price, prevClose, volumeToday, lockState = null, lockLots = 0) {
   const limits = getDailyLimits(prevClose);
   const bids = [];
   const asks = [];
+
+  if (lockState === 'up_locked') {
+    let pBid = limits.up;
+    const topLots = lockLots > 0 ? Math.max(1, Math.round(lockLots)) : 2800;
+    bids.push({ price: limits.up, lots: topLots, locked: true });
+    for (let i = 1; i < 5; i++) {
+      const bp = roundTwseTick(pBid - getTwseTick(pBid));
+      if (bp >= limits.down) {
+        bids.push({ price: bp, lots: Math.max(25, Math.round(topLots * (0.14 / i))) });
+        pBid = bp;
+      }
+    }
+    return { bids, asks, lockState, lockLots: topLots };
+  }
+
+  if (lockState === 'down_locked') {
+    let pAsk = limits.down;
+    const topLots = lockLots > 0 ? Math.max(1, Math.round(lockLots)) : 2800;
+    asks.push({ price: limits.down, lots: topLots, locked: true });
+    for (let i = 1; i < 5; i++) {
+      const ap = roundTwseTick(pAsk + getTwseTick(pAsk));
+      if (ap <= limits.up) {
+        asks.push({ price: ap, lots: Math.max(25, Math.round(topLots * (0.14 / i))) });
+        pAsk = ap;
+      }
+    }
+    return { bids, asks, lockState, lockLots: topLots };
+  }
 
   let pBid = price;
   let pAsk = price;
@@ -957,7 +1063,7 @@ function buildOrderBook(price, prevClose, volumeToday) {
       pAsk = ap;
     }
   }
-  return { bids, asks };
+  return { bids, asks, lockState: null, lockLots: 0 };
 }
 
 // ---------------- 核心遊戲狀態類別 ----------------
@@ -980,15 +1086,15 @@ class TwStockGameEngine {
     if (this._tickAlerts.length > 20) this._tickAlerts.shift();
   }
 
-  createNewGame() {
+  createNewGame(options = {}) {
     this._tickAlerts = [];
+    const gameMode = options && options.mode === 'leek' ? 'leek' : 'normal';
     const startPrices = {};
     const stockHistory = {};
     const stocks = this.data.TW_STOCKS_BASE;
 
     stocks.forEach((s) => {
       startPrices[s.id] = s.basePrice;
-      // 產生開局前 10 個交易日的歷史 K 線讓圖表一開始就有參考走勢
       stockHistory[s.id] = this._generatePreGameHistory(s);
     });
 
@@ -1004,10 +1110,29 @@ class TwStockGameEngine {
       tCursor = close;
     }
 
-    const yearSched = buildYearSchedule(this.data, startPrices, startTaiex, []);
+    const yearSched = buildYearSchedule(this.data, startPrices, startTaiex, [], gameMode, 1);
+
+    // 房地產初始行情與房價指數歷史
+    const housePriceHistory = [];
+    let hCursor = 98.4;
+    for (let i = 0; i < 10; i++) {
+      hCursor = i === 9 ? 100.0 : Number((hCursor * (1 + (Math.random() - 0.45) * 0.004)).toFixed(2));
+      housePriceHistory.push(hCursor);
+    }
+    const realEstatePrices = {};
+    (this.data.REAL_ESTATE_CATALOG || []).forEach((item) => {
+      realEstatePrices[item.id] = item.basePrice;
+    });
 
     this.state = {
       status: 'premarket', // 'premarket' | 'trading' | 'postmarket' | 'annual_settlement' | 'bankrupt'
+      gameMode, // 'normal' | 'leek'
+      leekState: {
+        phase: 'fatten', // 'fatten' (先養肥) | 'harvest' (收割期)
+        peakNetAssets: INITIAL_CASH,
+        harvestTriggeredDay: null,
+        stockTraps: {}, // stockId -> { dir: -1 | 1, daysLeft: number }
+      },
       year: 1,
       quarter: 1, // 1..4
       monthInQuarter: 1, // 1..3
@@ -1020,7 +1145,7 @@ class TwStockGameEngine {
       debt: 0,
       holdings: {}, // stockId -> { shares, avgCost, loanShares, loanAvgCost }
       dayLongs: {}, // stockId -> { shares, avgPrice, costBasisLocked } (現股當沖多單，13:30 強制沖銷)
-      borrowedPool: {}, // stockId -> shares (已向 NPC 券商借入、尚未放空的券)
+      borrowedPool: {}, // stockId -> shares (已向 NPC 券商借入、尚未放空的券，僅限整張)
       borrowShorts: {}, // stockId -> { shares, avgPrice, proceedsLocked } (留倉借券空單)
       dayShorts: {}, // stockId -> { shares, avgPrice, proceedsLocked } (免借券當沖空單，13:30 強制回補)
       conditionalOrders: [], // 自動條件單：{ id, stockId, code, name, side, condition, targetPrice, qty, createdAt }
@@ -1032,6 +1157,44 @@ class TwStockGameEngine {
       totalPoliceIncome: 0,
       policeDaysWorked: 0,
 
+      // 房地產獨立 NPC 資產與房市指數
+      housePriceIndex: 100.0,
+      housePriceHistory,
+      realEstatePrices,
+      realEstateOwned: [],
+      realEstateUidCounter: 1,
+      totalRentIncome: 0,
+      yearRentIncome: 0,
+      housingEvent: null,
+      housingEventCooldown: 8 + Math.floor(Math.random() * 8),
+
+      // NPC 銀行與券商隨機政策狀態
+      bankPolicy: {
+        code: 'normal',
+        label: gameMode === 'leek' ? '常態授信（無上限・季息 3%）' : '常態授信（5x・季息 3%）',
+        banner: null,
+        capMult: DEFAULT_BANK_LOAN_CAP_MULT,
+        rate: QUARTERLY_LOAN_RATE,
+        daysLeft: 0,
+        stockDailyBias: 0,
+        bondDailyBias: 0,
+        goldDailyBias: 0,
+        houseDailyBias: 0,
+        biasDaysLeft: 0,
+        tone: 'info',
+      },
+      bankPolicyCooldown: 10 + Math.floor(Math.random() * 9),
+      brokerPolicy: {
+        code: 'normal',
+        label: gameMode === 'leek' ? '常態券源（無上限）' : '常態券源（3x）',
+        banner: null,
+        capMult: SHORT_LEVERAGE_CAP,
+        feeMult: 1.0,
+        daysLeft: 0,
+        tone: 'info',
+      },
+      brokerPolicyCooldown: 12 + Math.floor(Math.random() * 10),
+
       // 年度追蹤（用於一年結算成績單）
       yearStartNetAssets: INITIAL_CASH,
       yearStartTaiex: startTaiex,
@@ -1041,7 +1204,7 @@ class TwStockGameEngine {
       yearInterestPaid: 0,
       yearBrokerFeePaid: 0,
       yearPoliceIncome: 0,
-      yearStockPnL: {}, // stockId -> realized + unrealized diff tracked
+      yearStockPnL: {},
       yearEquityCurve: [{ day: 0, netAssets: INITIAL_CASH, taiex: startTaiex }],
       quarterSnapshots: [],
 
@@ -1055,6 +1218,8 @@ class TwStockGameEngine {
       todayHigh: { ...startPrices },
       todayLow: { ...startPrices },
       todayVolume: {},
+      limitLockState: {}, // stockId -> null | 'up_locked' | 'down_locked'
+      limitLockVolume: {}, // stockId -> queued lots at limit
       stockHistory,
 
       // 年度排程（隱藏年份）
@@ -1068,7 +1233,7 @@ class TwStockGameEngine {
       lastDayDebrief: null,
       intradayFlashLog: [],
 
-      // 小道消息（每月 + 每季，80% 真 20% 假）
+      // 小道消息（每月 + 每季）
       rumorCounter: 1,
       rumors: [],
       unreadRumors: 0,
@@ -1081,15 +1246,23 @@ class TwStockGameEngine {
       bankruptReason: null,
     };
 
-    // 開局即發放「第 1 年 Q1 季度情報」與「第 1 個月情報」讓玩家立刻感受小道消息系統
+    // 開局即發放「第 1 年 Q1 季度情報」與「第 1 個月情報」
+    const initTrueProb = this._getRumorTrueProb();
     const q1Sched = yearSched.quarters[0];
-    const qRumor = generateQuarterlyRumor(this.data, 1, 1, q1Sched, this.state.rumorCounter++, true);
-    const mRumor = generateMonthlyRumor(this.data, 1, 1, 1, q1Sched.monthlySummaries[0], this.state.rumorCounter++, true);
+    const qRumor = generateQuarterlyRumor(this.data, 1, 1, q1Sched, this.state.rumorCounter++, true, initTrueProb);
+    const mRumor = generateMonthlyRumor(this.data, 1, 1, 1, q1Sched.monthlySummaries[0], this.state.rumorCounter++, true, initTrueProb);
     this.state.rumors.unshift(mRumor, qRumor);
     this.state.unreadRumors = 2;
 
     this._prepareCurrentDay();
     return this.state;
+  }
+
+  _getRumorTrueProb() {
+    if (this.state && this.state.gameMode === 'leek') {
+      return this.state.leekState && this.state.leekState.phase === 'harvest' ? 0.04 : 0.96;
+    }
+    return RUMOR_TRUE_PROB;
   }
 
   _generatePreGameHistory(stock) {
@@ -1126,14 +1299,94 @@ class TwStockGameEngine {
   _prepareCurrentDay() {
     const qSched = this._getCurrentQuarterSchedule();
     const dayIdx = this._getDayIndexInQuarter();
-    const dayPlan = qSched.days[dayIdx];
+    const basePlan = qSched.days[dayIdx];
+
+    // 承接前一日實際收盤價（確保前一日利率事件或特殊調整後，今日昨收 100% 無縫銜接）
+    const bp = this.state.bankPolicy || {};
+    const hasRateBias = bp.biasDaysLeft > 0;
+    const traps =
+      this.state.gameMode === 'leek' && this.state.leekState && this.state.leekState.phase === 'harvest'
+        ? this.state.leekState.stockTraps || {}
+        : {};
+
+    const adjustedStocks = {};
+    const weightSum = this.data.TW_STOCKS_BASE.reduce((acc, s) => acc + (s.weight || 0), 0);
+    let weightedDayRet = 0;
+
+    this.data.TW_STOCKS_BASE.forEach((s) => {
+      const orig = basePlan.stocks[s.id];
+      // 使用實際昨日收盤價作為今日基準
+      const prevClose = this.state.totalDaysElapsed > 0 && this.state.prices[s.id] > 0 ? this.state.prices[s.id] : orig.prevClose;
+      const limits = getDailyLimits(prevClose);
+
+      let targetRet = orig.actualRet;
+      let openRet = (orig.targetOpen - orig.prevClose) / Math.max(0.01, orig.prevClose);
+
+      // 銀行利率／信用政策事件同步反映到股市、美債、黃金
+      if (hasRateBias) {
+        let bias = 0;
+        if (s.assetType === 'bond') {
+          bias = bp.bondDailyBias || 0;
+        } else if (s.assetType === 'gold') {
+          bias = bp.goldDailyBias || 0;
+        } else if (s.id === 'finance' && (bp.stockDailyBias || 0) < 0) {
+          // 升息時金控相對抗跌
+          bias = (bp.stockDailyBias || 0) * 0.25;
+        } else if (s.id === 'construction') {
+          // 營建對利率更敏感
+          bias = (bp.stockDailyBias || 0) * 1.45;
+        } else {
+          bias = bp.stockDailyBias || 0;
+        }
+        targetRet += bias;
+        openRet += bias * 0.45;
+      }
+
+      // 隱藏收割期：針對前幾日買進／賣出的標的延續反向獵殺走勢
+      const trap = traps[s.id];
+      if (trap && trap.daysLeft > 0) {
+        const trapShock = trap.dir * (0.036 + Math.random() * 0.034);
+        targetRet = clamp(targetRet + trapShock, -0.098, 0.098);
+        openRet = clamp(openRet + trapShock * 0.45, -0.095, 0.095);
+        trap.daysLeft -= 1;
+        if (trap.daysLeft <= 0) delete traps[s.id];
+      }
+
+      const targetOpen = clamp(roundTwseTick(prevClose * (1 + openRet)), limits.down, limits.up);
+      const targetClose = clamp(roundTwseTick(prevClose * (1 + targetRet)), limits.down, limits.up);
+      const actualRet = (targetClose - prevClose) / prevClose;
+
+      adjustedStocks[s.id] = {
+        ...orig,
+        prevClose,
+        targetOpen,
+        targetClose,
+        limits,
+        actualRet,
+      };
+      if (s.weight > 0) {
+        weightedDayRet += (s.weight / weightSum) * actualRet;
+      }
+    });
+
+    const taiexPrevClose = this.state.taiex;
+    const taiexTargetClose = Number((taiexPrevClose * (1 + weightedDayRet)).toFixed(2));
+    const dayPlan = {
+      ...basePlan,
+      marketRet: weightedDayRet,
+      taiexPrevClose,
+      taiexTargetClose,
+      stocks: adjustedStocks,
+    };
 
     this.state.currentDayPlan = dayPlan;
     this.state.currentIntraday = generateIntradayData(this.data, dayPlan);
     this.state.minuteIndex = 0;
-    this.state.taiexPrevClose = this.state.taiex;
+    this.state.taiexPrevClose = taiexPrevClose;
     this.state.intradayFlashLog = [];
     this.state.todayForcedLiquidations = [];
+    this.state.limitLockState = {};
+    this.state.limitLockVolume = {};
 
     this.data.TW_STOCKS_BASE.forEach((s) => {
       const prev = dayPlan.stocks[s.id].prevClose;
@@ -1143,23 +1396,67 @@ class TwStockGameEngine {
       this.state.todayHigh[s.id] = prev;
       this.state.todayLow[s.id] = prev;
       this.state.todayVolume[s.id] = 0;
+      this.state.limitLockState[s.id] = null;
+      this.state.limitLockVolume[s.id] = 0;
     });
 
     this.state.morningPaper = generateMorningPaper(this.data, this.state, dayPlan);
     this.state.status = 'premarket';
   }
 
-  // ---------------- 資產計算與破產檢查 ----------------
+  // ---------------- 資產計算、政策額度、房地產估值與破產檢查 ----------------
 
-  // 計算單一現股持股「立即賣出實收淨值與淨損益」（計入賣出手續費 0.1425% 與證交稅 0.3%，與賣出預估完全一致）
+  isUnlimitedMode() {
+    return this.state && this.state.gameMode === 'leek';
+  }
+
+  getCurrentLoanRate() {
+    return this.state && this.state.bankPolicy ? this.state.bankPolicy.rate : QUARTERLY_LOAN_RATE;
+  }
+
+  getCurrentLoanCapMult() {
+    if (this.isUnlimitedMode()) return Infinity;
+    return this.state && this.state.bankPolicy ? this.state.bankPolicy.capMult : DEFAULT_BANK_LOAN_CAP_MULT;
+  }
+
+  getMaxBorrowableTotal() {
+    if (this.isUnlimitedMode()) return Infinity;
+    const net = this.getNetAssets();
+    if (net <= 0) return 0;
+    return Math.max(0, Math.round(net * this.getCurrentLoanCapMult()));
+  }
+
+  getRemainingBorrowLimit() {
+    if (this.isUnlimitedMode()) return Infinity;
+    return Math.max(0, this.getMaxBorrowableTotal() - this.state.debt);
+  }
+
+  getCurrentBrokerCapMult() {
+    if (this.isUnlimitedMode()) return Infinity;
+    return this.state && this.state.brokerPolicy ? this.state.brokerPolicy.capMult : SHORT_LEVERAGE_CAP;
+  }
+
+  getCurrentBrokerFeeMult() {
+    return this.state && this.state.brokerPolicy ? this.state.brokerPolicy.feeMult : 1.0;
+  }
+
+  getLimitLockStatus(stockId) {
+    const lock = (this.state.limitLockState || {})[stockId] || null;
+    const lots = (this.state.limitLockVolume || {})[stockId] || 0;
+    return { lock, lots };
+  }
+
+  // 計算單一現股／ETF／黃金／美債持股「立即賣出實收淨值與淨損益」（含手續費與對應交易稅，與賣出預估 1 元不差）
   getHoldingValuation(stockId) {
     const pos = this.state.holdings[stockId];
     if (!pos || pos.shares <= 0) return null;
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
     const price = this.state.prices[stockId] || 0;
     const qty = pos.shares;
     const subtotal = Math.round(price * qty);
     const sellFee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
-    const sellTax = Math.round(subtotal * SELL_TAX_RATE);
+    const taxRate = getAssetSellTaxRate(stock, false);
+    const sellTax = Math.round(subtotal * taxRate);
     const netProceeds = Math.max(0, subtotal - sellFee - sellTax);
     const costBasis = pos.avgCost * qty;
     const pnl = Math.round(netProceeds - costBasis);
@@ -1170,6 +1467,7 @@ class TwStockGameEngine {
       subtotal,
       sellFee,
       sellTax,
+      taxRate,
       netProceeds,
       costBasis: Math.round(costBasis),
       pnl,
@@ -1194,6 +1492,38 @@ class TwStockGameEngine {
       }
     }
     return Math.round(cost);
+  }
+
+  // 房地產單一物件「立即賣出／換約實收淨值與損益」（已計售屋仲介費／預售換約費）
+  getRealEstatePropertyValuation(prop) {
+    if (!prop) return { netValue: 0, costBasis: 0, pnl: 0, pnlPct: 0, fee: 0 };
+    if (prop.type === 'presale') {
+      const fee = Math.round(prop.currentPrice * RE_PRESALE_TRANSFER_FEE);
+      const rawNet = prop.downPayment + (prop.currentPrice - prop.purchasePrice) - fee;
+      const netValue = Math.max(0, Math.round(rawNet));
+      const costBasis = Math.round(prop.downPayment);
+      const pnl = netValue - costBasis;
+      const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+      return { netValue, costBasis, pnl, pnlPct, fee };
+    }
+    const fee = Math.round(prop.currentPrice * RE_SELL_FEE_RATE);
+    const netValue = Math.max(0, Math.round(prop.currentPrice - fee));
+    const costBasis = Math.round(prop.totalCost || prop.purchasePrice);
+    const pnl = netValue - costBasis;
+    const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+    return { netValue, costBasis, pnl, pnlPct, fee };
+  }
+
+  getTotalRealEstateNetValue() {
+    return Math.round(
+      (this.state.realEstateOwned || []).reduce((acc, prop) => acc + this.getRealEstatePropertyValuation(prop).netValue, 0)
+    );
+  }
+
+  getTotalRealEstateCostBasis() {
+    return Math.round(
+      (this.state.realEstateOwned || []).reduce((acc, prop) => acc + this.getRealEstatePropertyValuation(prop).costBasis, 0)
+    );
   }
 
   getDayLongUnrealizedPnL() {
@@ -1256,13 +1586,14 @@ class TwStockGameEngine {
       if (pos && pos.shares > 0) notional += pos.shares * (this.state.prices[stockId] || 0);
     }
     if (notional <= 0) return 0;
-    return Math.max(10, Math.round(notional * DAILY_BORROW_FEE_RATE));
+    return Math.max(10, Math.round(notional * DAILY_BORROW_FEE_RATE * this.getCurrentBrokerFeeMult()));
   }
 
   getNetAssets() {
     return Math.round(
       this.state.cash +
         this.getPortfolioValue() +
+        this.getTotalRealEstateNetValue() +
         this.getDayLongUnrealizedPnL() +
         this.getShortUnrealizedPnL() -
         this.state.debt
@@ -1271,20 +1602,21 @@ class TwStockGameEngine {
 
   // 已實現淨資產（不含尚未賣出／尚未強制平倉之階段性浮盈或浮虧）
   getRealizedNetAssets() {
-    return Math.round(this.state.cash + this.getHoldingsCostBasis() - this.state.debt);
+    return Math.round(this.state.cash + this.getHoldingsCostBasis() + this.getTotalRealEstateCostBasis() - this.state.debt);
   }
 
   getShortMarginAvailable() {
+    if (this.isUnlimitedMode()) return Infinity;
     const net = this.getNetAssets();
     if (net <= 0) return 0;
     return Math.max(
       0,
-      Math.round(net * SHORT_LEVERAGE_CAP - this.getTotalShortNotional() - this.getTotalDayLongNotional())
+      Math.round(net * this.getCurrentBrokerCapMult() - this.getTotalShortNotional() - this.getTotalDayLongNotional())
     );
   }
 
   getEstimatedQuarterlyInterest() {
-    return Math.round(this.state.debt * QUARTERLY_LOAN_RATE);
+    return Math.round(this.state.debt * this.getCurrentLoanRate());
   }
 
   getDaysUntilQuarterInterest() {
@@ -1324,7 +1656,6 @@ class TwStockGameEngine {
 
     for (let m = this.state.minuteIndex + 1; m <= nextMin; m++) {
       this._applyMinuteTick(m);
-      // 階段性帳面浮虧不強制破產；僅在強制平倉或條件賣單實現虧損導致破產時才中止盤中推進
       if (this.state.status === 'bankrupt') {
         this.state.minuteIndex = m;
         return { closed: false, bankrupt: true };
@@ -1350,8 +1681,11 @@ class TwStockGameEngine {
   _applyMinuteTick(minuteIdx) {
     const intraday = this.state.currentIntraday;
     const dayPlan = this.state.currentDayPlan;
+    const clock = formatMinuteToClock(minuteIdx);
 
     this.state.taiex = Number((this.state.taiexPrevClose * intraday.taiexRel[minuteIdx]).toFixed(2));
+    this.state.limitLockState = this.state.limitLockState || {};
+    this.state.limitLockVolume = this.state.limitLockVolume || {};
 
     this.data.TW_STOCKS_BASE.forEach((s) => {
       const p = intraday.series[s.id].prices[minuteIdx];
@@ -1359,6 +1693,7 @@ class TwStockGameEngine {
       const prev = this.state.prevCloses[s.id];
       const limits = dayPlan.stocks[s.id].limits;
       const oldPrice = this.state.prices[s.id];
+      const oldLock = this.state.limitLockState[s.id] || null;
 
       this.state.prices[s.id] = p;
       if (minuteIdx === 0) {
@@ -1372,22 +1707,86 @@ class TwStockGameEngine {
         this.state.todayVolume[s.id] += v;
       }
 
+      // 每日 ±10% 漲跌停與「依買賣狀況鎖死／打開交易」機制
+      if (p >= limits.up - 1e-9) {
+        const futureDip = minuteIdx < MINUTES_PER_DAY - 2 && intraday.series[s.id].prices[minuteIdx + 1] < limits.up - 1e-9;
+        if (!oldLock) {
+          const buyDemandStrength =
+            0.52 +
+            (dayPlan.stocks[s.id].chips.foreignNet > 0 ? 0.14 : 0) +
+            (dayPlan.stocks[s.id].actualRet >= 0.095 ? 0.18 : 0) -
+            (futureDip ? 0.35 : 0);
+          if (Math.random() < clamp(buyDemandStrength, 0.15, 0.90)) {
+            const lots = Math.round(1400 + Math.random() * 6800);
+            this.state.limitLockState[s.id] = 'up_locked';
+            this.state.limitLockVolume[s.id] = lots;
+            if (minuteIdx > 0) {
+              this._addFlash(clock, `🔒 【${s.name}】漲停鎖死 (${formatTwsePrice(p)})！委買高掛 ${lots.toLocaleString()} 張，暫鎖買進／回補！`, 'up');
+            }
+          }
+        } else if (oldLock === 'up_locked') {
+          // 依買賣成交狀況動態增減排隊張數，高量或買盤轉弱時有機會打開漲停
+          const deltaLots = Math.round((Math.random() - (futureDip ? 0.65 : 0.44)) * 380);
+          const nextLots = Math.max(0, (this.state.limitLockVolume[s.id] || 0) + deltaLots);
+          if (nextLots < 180 || (futureDip && Math.random() < 0.35)) {
+            this.state.limitLockState[s.id] = null;
+            this.state.limitLockVolume[s.id] = 0;
+            this._addFlash(clock, `🔓 【${s.name}】大單敲開漲停！買賣雙方恢復撮合。`, 'warn');
+          } else {
+            this.state.limitLockVolume[s.id] = nextLots;
+          }
+        }
+      } else if (p <= limits.down + 1e-9) {
+        const futureBounce = minuteIdx < MINUTES_PER_DAY - 2 && intraday.series[s.id].prices[minuteIdx + 1] > limits.down + 1e-9;
+        if (!oldLock) {
+          const sellPressure =
+            0.52 +
+            (dayPlan.stocks[s.id].chips.foreignNet < 0 ? 0.14 : 0) +
+            (dayPlan.stocks[s.id].actualRet <= -0.095 ? 0.18 : 0) -
+            (futureBounce ? 0.35 : 0);
+          if (Math.random() < clamp(sellPressure, 0.15, 0.90)) {
+            const lots = Math.round(1400 + Math.random() * 6800);
+            this.state.limitLockState[s.id] = 'down_locked';
+            this.state.limitLockVolume[s.id] = lots;
+            if (minuteIdx > 0) {
+              this._addFlash(clock, `🔒 【${s.name}】跌停鎖死 (${formatTwsePrice(p)})！委賣高掛 ${lots.toLocaleString()} 張，暫鎖賣出！`, 'down');
+            }
+          }
+        } else if (oldLock === 'down_locked') {
+          const deltaLots = Math.round((Math.random() - (futureBounce ? 0.65 : 0.44)) * 380);
+          const nextLots = Math.max(0, (this.state.limitLockVolume[s.id] || 0) + deltaLots);
+          if (nextLots < 180 || (futureBounce && Math.random() < 0.35)) {
+            this.state.limitLockState[s.id] = null;
+            this.state.limitLockVolume[s.id] = 0;
+            this._addFlash(clock, `🔓 【${s.name}】低接買盤敲開跌停！買賣雙方恢復撮合。`, 'warn');
+          } else {
+            this.state.limitLockVolume[s.id] = nextLots;
+          }
+        }
+      } else {
+        if (oldLock) {
+          this._addFlash(clock, `🔓 【${s.name}】已打開${oldLock === 'up_locked' ? '漲停' : '跌停'}鎖死，恢復正常交易！`, 'info');
+        }
+        this.state.limitLockState[s.id] = null;
+        this.state.limitLockVolume[s.id] = 0;
+      }
+
       // 盤中即時快訊觸發（漲停、跌停、隔日沖殺盤）
       if (minuteIdx > 0) {
-        if (p >= limits.up && oldPrice < limits.up) {
-          this._addFlash(formatMinuteToClock(minuteIdx), `🔥 【${s.name}】急拉亮燈漲停 (${formatTwsePrice(p)})！`, 'up');
-        } else if (p <= limits.down && oldPrice > limits.down) {
-          this._addFlash(formatMinuteToClock(minuteIdx), `❄️ 【${s.name}】賣壓湧現打入跌停 (${formatTwsePrice(p)})！`, 'down');
+        if (p >= limits.up && oldPrice < limits.up && !this.state.limitLockState[s.id]) {
+          this._addFlash(clock, `🔥 【${s.name}】急拉亮燈漲停 (${formatTwsePrice(p)})！`, 'up');
+        } else if (p <= limits.down && oldPrice > limits.down && !this.state.limitLockState[s.id]) {
+          this._addFlash(clock, `❄️ 【${s.name}】賣壓湧現打入跌停 (${formatTwsePrice(p)})！`, 'down');
         } else if (
           minuteIdx === 30 &&
           dayPlan.stocks[s.id].overnightTrap &&
           p < this.state.todayOpen[s.id] * 0.975
         ) {
-          this._addFlash(formatMinuteToClock(minuteIdx), `⚡ 【${s.name}】早盤開高後湧現大單倒貨，疑似隔日沖獲利了結！`, 'warn');
+          this._addFlash(clock, `⚡ 【${s.name}】早盤開高後湧現大單倒貨，疑似隔日沖獲利了結！`, 'warn');
         } else if (minuteIdx === 120 && Math.abs((p - prev) / prev) >= 0.055 && Math.random() < 0.35) {
           const dirTxt = p > prev ? '強勢大漲' : '急殺走弱';
           this._addFlash(
-            formatMinuteToClock(minuteIdx),
+            clock,
             `📢 午盤焦點：【${s.name}】盤中${dirTxt} ${(((p - prev) / prev) * 100).toFixed(1)}%！`,
             p > prev ? 'up' : 'down'
           );
@@ -1429,7 +1828,7 @@ class TwStockGameEngine {
         const liqQty = Math.min(pos.shares, pos.loanShares);
         const subtotal = Math.round(curPrice * liqQty);
         const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
-        const tax = Math.round(subtotal * SELL_TAX_RATE);
+        const tax = Math.round(subtotal * getAssetSellTaxRate(stock, false));
         const netProceeds = Math.max(0, subtotal - fee - tax);
         const realized = Math.round(netProceeds - pos.avgCost * liqQty);
 
@@ -1498,12 +1897,121 @@ class TwStockGameEngine {
     }
   }
 
+  // ---------------- 漲跌停鎖死反向單敲開 & 特殊模式盤勢反饋 ----------------
+
+  _consumeLimitLock(stockId, qty, side) {
+    if (!this.state.limitLockState) return;
+    const lock = this.state.limitLockState[stockId];
+    if (!lock) return;
+    const lotsImpact = Math.max(1, Math.ceil(qty / 1000));
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
+    const clock = formatMinuteToClock(this.state.minuteIndex);
+
+    if (lock === 'up_locked' && side === 'sell') {
+      const nextLots = (this.state.limitLockVolume[stockId] || 0) - lotsImpact;
+      if (nextLots <= 0) {
+        this.state.limitLockState[stockId] = null;
+        this.state.limitLockVolume[stockId] = 0;
+        if (stock) this._addFlash(clock, `🔓 大額賣壓湧入，【${stock.name}】漲停鎖死已被敲開！`, 'warn');
+      } else {
+        this.state.limitLockVolume[stockId] = nextLots;
+      }
+    } else if (lock === 'down_locked' && side === 'buy') {
+      const nextLots = (this.state.limitLockVolume[stockId] || 0) - lotsImpact;
+      if (nextLots <= 0) {
+        this.state.limitLockState[stockId] = null;
+        this.state.limitLockVolume[stockId] = 0;
+        if (stock) this._addFlash(clock, `🔓 大額買盤進場，【${stock.name}】跌停鎖死已被敲開！`, 'warn');
+      } else {
+        this.state.limitLockVolume[stockId] = nextLots;
+      }
+    }
+  }
+
+  _applyLeekTradeReaction(stockId, actionDir, tradeNotional = 0) {
+    if (this.state.gameMode !== 'leek' || !this.state.leekState) return;
+    if (this.state.status !== 'trading' || !this.state.currentIntraday || !this.state.currentDayPlan) return;
+
+    const series = this.state.currentIntraday.series[stockId];
+    const planStock = this.state.currentDayPlan.stocks[stockId];
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
+    if (!series || !planStock || !stock) return;
+
+    const m = this.state.minuteIndex;
+    const limits = planStock.limits;
+    const curPrice = this.state.prices[stockId];
+    const phase = this.state.leekState.phase;
+
+    if (phase === 'fatten') {
+      // 養肥期：給予溫和順風走勢，讓玩家前期容易賺錢並敢於放大槓桿
+      const tailwindDir = actionDir === 'buy' ? 1 : -1;
+      const mag = 0.008 + Math.random() * 0.010;
+      const rampLen = 28;
+      for (let k = m + 1; k <= MINUTES_PER_DAY; k++) {
+        const ramp = Math.min(1, (k - m) / rampLen);
+        const p = series.prices[k];
+        series.prices[k] = clamp(roundTwseTick(p * (1 + tailwindDir * mag * ramp)), limits.down, limits.up);
+      }
+    } else if (phase === 'harvest') {
+      // 收割期：抓到買進就大跌、抓到賣出／放空就大漲（同步寫入未來 2~3 日反向走勢）
+      const shockDir = actionDir === 'buy' ? -1 : 1;
+      const isMeaningful = tradeNotional >= 20000 || tradeNotional <= 0;
+      const mag = (isMeaningful ? 0.052 : 0.032) + Math.random() * 0.038;
+      const rampLen = 18;
+      for (let k = m + 1; k <= MINUTES_PER_DAY; k++) {
+        const ramp = Math.min(1, (k - m) / rampLen);
+        const target = curPrice * (1 + shockDir * mag * ramp);
+        const orig = series.prices[k];
+        // 混合並朝反向劇烈推進，避免極端跳點但確保明確反向大跌／大漲
+        const blended = shockDir < 0 ? Math.min(orig, target) : Math.max(orig, target);
+        series.prices[k] = clamp(roundTwseTick(blended), limits.down, limits.up);
+      }
+      this.state.leekState.stockTraps = this.state.leekState.stockTraps || {};
+      this.state.leekState.stockTraps[stockId] = {
+        dir: shockDir,
+        daysLeft: 2 + Math.floor(Math.random() * 2),
+      };
+    }
+
+    // 若調整的標的為權值股，同步更新剩餘分鐘的加權指數路徑
+    if (stock.weight > 0) {
+      const weightSum = this.data.TW_STOCKS_BASE.reduce((acc, s) => acc + (s.weight || 0), 0);
+      for (let k = m + 1; k <= MINUTES_PER_DAY; k++) {
+        let weightedRel = 0;
+        this.data.TW_STOCKS_BASE.forEach((s) => {
+          if (!(s.weight > 0)) return;
+          const pClose = this.state.prevCloses[s.id] || 1;
+          weightedRel += (s.weight / weightSum) * (this.state.currentIntraday.series[s.id].prices[k] / pClose);
+        });
+        this.state.currentIntraday.taiexRel[k] = weightedRel;
+      }
+    }
+  }
+
+  _checkLeekHarvestTransition() {
+    if (this.state.gameMode !== 'leek' || !this.state.leekState) return;
+    const net = this.getNetAssets();
+    this.state.leekState.peakNetAssets = Math.max(this.state.leekState.peakNetAssets || INITIAL_CASH, net);
+    if (this.state.leekState.phase !== 'fatten') return;
+
+    const days = this.state.totalDaysElapsed;
+    const highProfitOrLeverage =
+      days >= 40 &&
+      (net >= INITIAL_CASH * 2.0 || this.state.debt >= 2000000 || this.getTotalShortNotional() >= 1500000);
+    const timeMature = days >= 80;
+
+    if (highProfitOrLeverage || timeMature) {
+      this.state.leekState.phase = 'harvest';
+      this.state.leekState.harvestTriggeredDay = days;
+    }
+  }
+
   // ---------------- 自動條件單（到價自動買入／賣出） ----------------
 
   addConditionalOrder(stockId, side, condition, targetPrice, shares) {
     if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
     const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
-    if (!stock) return { ok: false, message: '無效個股' };
+    if (!stock) return { ok: false, message: '無效標的' };
     if (side !== 'buy' && side !== 'sell') return { ok: false, message: '條件單方向無效' };
     if (condition !== 'lte' && condition !== 'gte') return { ok: false, message: '觸發條件無效' };
 
@@ -1571,6 +2079,11 @@ class TwStockGameEngine {
         (ord.condition === 'gte' && price >= ord.targetPrice - 1e-9);
       if (!hit) continue;
 
+      // 漲停鎖死暫緩自動買進、跌停鎖死暫緩自動賣出（保留條件單，待打開鎖死即撮合）
+      const lockInfo = this.getLimitLockStatus(ord.stockId);
+      if (ord.side === 'buy' && lockInfo.lock === 'up_locked') continue;
+      if (ord.side === 'sell' && lockInfo.lock === 'down_locked') continue;
+
       // 先移出待觸發清單避免重複觸發
       const idx = this.state.conditionalOrders.findIndex((x) => x.id === ord.id);
       if (idx >= 0) this.state.conditionalOrders.splice(idx, 1);
@@ -1606,11 +2119,19 @@ class TwStockGameEngine {
     }
   }
 
-  // ---------------- 下單買賣（支援張與零股、真實台股手續費與證交稅） ----------------
+  // ---------------- 下單買賣（支援張與零股、真實台股手續費與各類標的交易稅、漲跌停鎖死驗證） ----------------
 
   calculateBuyPreview(stockId, shares) {
     const qty = Math.floor(shares);
     if (qty <= 0) return { valid: false, reason: '請輸入有效股數' };
+    const lockInfo = this.getLimitLockStatus(stockId);
+    if (lockInfo.lock === 'up_locked') {
+      return {
+        valid: false,
+        locked: 'up_locked',
+        reason: `🔒 漲停鎖死中（委買高掛 ${lockInfo.lots.toLocaleString()} 張），目前暫鎖買進，請等待打開漲停`,
+      };
+    }
     const price = this.state.prices[stockId];
     const subtotal = Math.round(price * qty);
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
@@ -1628,13 +2149,23 @@ class TwStockGameEngine {
     if (!pos || pos.shares < qty) {
       return { valid: false, reason: '持有股數不足' };
     }
+    const lockInfo = this.getLimitLockStatus(stockId);
+    if (lockInfo.lock === 'down_locked') {
+      return {
+        valid: false,
+        locked: 'down_locked',
+        reason: `🔒 跌停鎖死中（委賣高掛 ${lockInfo.lots.toLocaleString()} 張），目前暫鎖賣出，請等待打開跌停`,
+      };
+    }
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
     const price = this.state.prices[stockId];
     const subtotal = Math.round(price * qty);
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
-    const tax = Math.round(subtotal * SELL_TAX_RATE);
+    const taxRate = getAssetSellTaxRate(stock, false);
+    const tax = Math.round(subtotal * taxRate);
     const netProceeds = Math.max(0, subtotal - fee - tax);
     const estPnL = Math.round(netProceeds - pos.avgCost * qty);
-    return { valid: true, qty, price, subtotal, fee, tax, netProceeds, estPnL };
+    return { valid: true, qty, price, subtotal, fee, tax, taxRate, netProceeds, estPnL };
   }
 
   buyStock(stockId, shares, tradeSide = 'buy') {
@@ -1680,6 +2211,9 @@ class TwStockGameEngine {
       pnl: null,
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
+
+    this._consumeLimitLock(stockId, preview.qty, 'buy');
+    this._applyLeekTradeReaction(stockId, 'buy', preview.subtotal);
 
     this.checkBankruptcy('交易手續費扣除後淨資產歸零！');
     const loanHint = this.state.debt > 0 ? `（⚠️ 借貸部位強平價 ${formatTwsePrice(loanAvgCost * (1 - LOAN_FORCE_LIQUIDATION_DROP))}）` : '';
@@ -1730,6 +2264,9 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    this._consumeLimitLock(stockId, preview.qty, 'sell');
+    this._applyLeekTradeReaction(stockId, 'sell', preview.subtotal);
+
     this.checkBankruptcy('平倉結算後總淨資產歸零或為負數，破產出場！');
     return {
       ok: true,
@@ -1738,15 +2275,25 @@ class TwStockGameEngine {
     };
   }
 
-  // ---------------- 現股當沖做多（證交稅減半 0.15%，13:30 前未賣出強制平倉） ----------------
+  // ---------------- 現股當沖做多（13:30 前未賣出強制平倉） ----------------
 
   calculateDayLongPreview(stockId, shares) {
     const qty = Math.floor(shares);
     if (qty <= 0) return { valid: false, reason: '請輸入有效股數' };
+    const lockInfo = this.getLimitLockStatus(stockId);
+    if (lockInfo.lock === 'up_locked') {
+      return {
+        valid: false,
+        locked: 'up_locked',
+        reason: `🔒 漲停鎖死中（委買高掛 ${lockInfo.lots.toLocaleString()} 張），暫時無法當沖做多`,
+      };
+    }
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
     const price = this.state.prices[stockId];
     const subtotal = Math.round(price * qty);
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
-    const estCloseTax = Math.round(subtotal * DAY_TRADE_TAX_RATE);
+    const taxRate = getAssetSellTaxRate(stock, true);
+    const estCloseTax = Math.round(subtotal * taxRate);
     const costLocked = subtotal + fee;
 
     const availMargin = this.getShortMarginAvailable();
@@ -1757,13 +2304,14 @@ class TwStockGameEngine {
         price,
         subtotal,
         fee,
+        taxRate,
         estCloseTax,
         costLocked,
         reason: `超出當沖信用額度（尚餘可用額度 ${formatCurrency(availMargin)}）`,
       };
     }
 
-    return { valid: true, qty, price, subtotal, fee, estCloseTax, costLocked };
+    return { valid: true, qty, price, subtotal, fee, taxRate, estCloseTax, costLocked };
   }
 
   dayTradeLongBuy(stockId, shares) {
@@ -1799,10 +2347,14 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    this._consumeLimitLock(stockId, preview.qty, 'buy');
+    this._applyLeekTradeReaction(stockId, 'buy', preview.subtotal);
+
     this.checkBankruptcy('當沖做多手續費扣除後淨資產歸零！');
+    const taxTxt = preview.taxRate === 0 ? '免交易稅' : `交易稅 ${(preview.taxRate * 100).toFixed(2).replace(/\.?0+$/, '')}%`;
     return {
       ok: true,
-      message: `⚡ 當沖做多 ${stock.name} ${preview.qty.toLocaleString()} 股 @ ${formatTwsePrice(preview.price)}（證交稅減半 0.15%，需於 13:30 前平倉）`,
+      message: `⚡ 當沖做多 ${stock.name} ${preview.qty.toLocaleString()} 股 @ ${formatTwsePrice(preview.price)}（${taxTxt}，需於 13:30 前平倉）`,
     };
   }
 
@@ -1813,12 +2365,15 @@ class TwStockGameEngine {
     if (!pos || pos.shares <= 0 || qty <= 0) {
       return { ok: false, message: '目前沒有對應的當沖多單部位' };
     }
+    if (!forcedAtClose && this.getLimitLockStatus(stockId).lock === 'down_locked') {
+      return { ok: false, message: '🔒 跌停鎖死中，暫時無法平倉賣出（請等待敲開或收盤系統處理）' };
+    }
     const closeQty = Math.min(pos.shares, qty);
     const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
     const price = this.state.prices[stockId];
     const sellSubtotal = Math.round(price * closeQty);
     const sellFee = Math.max(MIN_FEE, Math.round(sellSubtotal * FEE_RATE));
-    const dayTax = Math.round(sellSubtotal * DAY_TRADE_TAX_RATE);
+    const dayTax = Math.round(sellSubtotal * getAssetSellTaxRate(stock, true));
     const forcePenalty = forcedAtClose ? Math.round(sellSubtotal * 0.002) : 0;
     const netProceeds = Math.max(0, sellSubtotal - sellFee - dayTax - forcePenalty);
 
@@ -1856,6 +2411,11 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    if (!forcedAtClose) {
+      this._consumeLimitLock(stockId, closeQty, 'sell');
+      this._applyLeekTradeReaction(stockId, 'sell', sellSubtotal);
+    }
+
     this.checkBankruptcy('當沖多單平倉虧損過大，總淨資產歸零或為負數，破產出場！');
     return {
       ok: true,
@@ -1872,33 +2432,38 @@ class TwStockGameEngine {
     return this._closeDayLongPosition(stockId, shares, false);
   }
 
-  // ---------------- NPC 券商：借券、當沖放空（免借券）、借券放空（留倉） ----------------
+  // ---------------- NPC 券商：借券（僅限整張）、當沖放空（免借券）、借券放空（留倉） ----------------
 
   borrowSharesFromBroker(stockId, shares) {
     if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
     const qty = Math.floor(shares);
-    if (!Number.isFinite(qty) || qty <= 0) return { ok: false, message: '請輸入有效借券股數' };
+    if (!Number.isFinite(qty) || qty < 1000 || qty % 1000 !== 0) {
+      return { ok: false, message: '券商借券僅受理整張（1,000 股倍數），不受理零股借券' };
+    }
     const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
-    if (!stock) return { ok: false, message: '無效個股' };
+    if (!stock) return { ok: false, message: '無效標的' };
 
     const price = this.state.prices[stockId];
     const notional = Math.round(price * qty);
-    const setupFee = Math.max(MIN_FEE, Math.round(notional * BORROW_SETUP_FEE_RATE));
+    const feeMult = this.getCurrentBrokerFeeMult();
+    const setupFee = Math.max(MIN_FEE, Math.round(notional * BORROW_SETUP_FEE_RATE * feeMult));
     if (setupFee > this.state.cash) {
       return { ok: false, message: `現金不足以支付借券手續費 ${formatCurrency(setupFee)}` };
     }
 
-    // 確保借券額度合理（可借總市值 <= 淨資產 × 3）
-    const currentPoolNotional = Object.entries(this.state.borrowedPool || {}).reduce(
-      (acc, [id, sh]) => acc + sh * (this.state.prices[id] || 0),
-      0
-    );
-    const maxBorrowNotional = Math.max(0, this.getNetAssets() * SHORT_LEVERAGE_CAP);
-    if (currentPoolNotional + this.getTotalShortNotional() + notional > maxBorrowNotional) {
-      return {
-        ok: false,
-        message: `超出券商借券擔保額度（目前總空頭與借券額度上限為淨資產 3 倍：${formatCurrency(maxBorrowNotional)}）`,
-      };
+    if (!this.isUnlimitedMode()) {
+      const capMult = this.getCurrentBrokerCapMult();
+      const currentPoolNotional = Object.entries(this.state.borrowedPool || {}).reduce(
+        (acc, [id, sh]) => acc + sh * (this.state.prices[id] || 0),
+        0
+      );
+      const maxBorrowNotional = Math.max(0, Math.round(this.getNetAssets() * capMult));
+      if (currentPoolNotional + this.getTotalShortNotional() + notional > maxBorrowNotional) {
+        return {
+          ok: false,
+          message: `超出券商目前借券擔保額度（淨資產 ${capMult} 倍上限：${formatCurrency(maxBorrowNotional)}）`,
+        };
+      }
     }
 
     this.state.cash -= setupFee;
@@ -1906,9 +2471,10 @@ class TwStockGameEngine {
     this.state.yearBrokerFeePaid += setupFee;
     this.state.borrowedPool[stockId] = (this.state.borrowedPool[stockId] || 0) + qty;
     this.checkBankruptcy('支付借券手續費後淨資產歸零！');
+    const lots = Math.round(qty / 1000);
     return {
       ok: true,
-      message: `已向大發證券借入 ${stock.name} ${qty.toLocaleString()} 股（手續費 ${formatCurrency(setupFee)}，現可進行波段借券放空）`,
+      message: `已向大發證券借入 ${stock.name} ${lots} 張（${qty.toLocaleString()} 股，手續費 ${formatCurrency(setupFee)}，可進行波段借券放空）`,
     };
   }
 
@@ -1929,10 +2495,19 @@ class TwStockGameEngine {
   calculateShortPreview(stockId, shares, mode = 'day') {
     const qty = Math.floor(shares);
     if (qty <= 0) return { valid: false, reason: '請輸入有效股數' };
+    const lockInfo = this.getLimitLockStatus(stockId);
+    if (lockInfo.lock === 'down_locked') {
+      return {
+        valid: false,
+        locked: 'down_locked',
+        reason: `🔒 跌停鎖死中（委賣高掛 ${lockInfo.lots.toLocaleString()} 張），暫時無法放空賣出`,
+      };
+    }
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
     const price = this.state.prices[stockId];
     const subtotal = Math.round(price * qty);
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
-    const taxRate = mode === 'day' ? DAY_TRADE_TAX_RATE : SELL_TAX_RATE;
+    const taxRate = getAssetSellTaxRate(stock, mode === 'day');
     const tax = Math.round(subtotal * taxRate);
     const lockedProceeds = Math.max(0, subtotal - fee - tax);
 
@@ -1946,8 +2521,9 @@ class TwStockGameEngine {
           subtotal,
           fee,
           tax,
+          taxRate,
           lockedProceeds,
-          reason: `借券庫存不足（目前僅借得 ${avail.toLocaleString()} 股，請先至「NPC 券商」申請借券）`,
+          reason: `借券庫存不足（目前僅借得 ${avail.toLocaleString()} 股，請先至「NPC 券商」申請整張借券）`,
         };
       }
     }
@@ -1961,12 +2537,13 @@ class TwStockGameEngine {
         subtotal,
         fee,
         tax,
+        taxRate,
         lockedProceeds,
         reason: `超出放空保證金額度（尚餘可空市值 ${formatCurrency(availMargin)}）`,
       };
     }
 
-    return { valid: true, qty, price, subtotal, fee, tax, lockedProceeds };
+    return { valid: true, qty, price, subtotal, fee, tax, taxRate, lockedProceeds };
   }
 
   dayTradeShortSell(stockId, shares) {
@@ -2001,10 +2578,13 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    this._consumeLimitLock(stockId, preview.qty, 'sell');
+    this._applyLeekTradeReaction(stockId, 'sell', preview.subtotal);
+
     this.checkBankruptcy('當沖放空手續費與稅金扣除後淨資產歸零！');
     return {
       ok: true,
-      message: `⚡ 當沖放空 ${stock.name} ${preview.qty.toLocaleString()} 股 @ ${formatTwsePrice(preview.price)}（免借券・稅減半，需於 13:30 前回補）`,
+      message: `⚡ 當沖放空 ${stock.name} ${preview.qty.toLocaleString()} 股 @ ${formatTwsePrice(preview.price)}（免借券，需於 13:30 前回補）`,
     };
   }
 
@@ -2043,6 +2623,9 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    this._consumeLimitLock(stockId, preview.qty, 'sell');
+    this._applyLeekTradeReaction(stockId, 'sell', preview.subtotal);
+
     this.checkBankruptcy('借券放空費用扣除後淨資產歸零！');
     return {
       ok: true,
@@ -2056,6 +2639,9 @@ class TwStockGameEngine {
     const qty = Math.floor(shares);
     if (!pos || pos.shares <= 0 || qty <= 0) {
       return { ok: false, message: '目前沒有對應的空單倉位' };
+    }
+    if (!forcedAtClose && this.getLimitLockStatus(stockId).lock === 'up_locked') {
+      return { ok: false, message: '🔒 漲停鎖死中，暫時無法買進回補（請等待敲開或收盤系統處理）' };
     }
     const coverQty = Math.min(pos.shares, qty);
     const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
@@ -2100,6 +2686,11 @@ class TwStockGameEngine {
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
 
+    if (!forcedAtClose) {
+      this._consumeLimitLock(stockId, coverQty, 'buy');
+      this._applyLeekTradeReaction(stockId, 'buy', buySubtotal);
+    }
+
     this.checkBankruptcy('空單回補結算虧損過大，總淨資產歸零或為負數，破產出場！');
     return {
       ok: true,
@@ -2121,7 +2712,7 @@ class TwStockGameEngine {
     return this._coverShortPosition(stockId, shares, 'borrow', false);
   }
 
-  // ---------------- NPC 銀行借貸（無上限・季利率 0.03） ----------------
+  // ---------------- NPC 銀行借貸（常態 5 倍淨資產上限・隨機 10x / 2x 與升降息事件・韭留美模式無上限） ----------------
 
   borrowFromBank(amount) {
     if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
@@ -2129,11 +2720,22 @@ class TwStockGameEngine {
     if (!Number.isFinite(amt) || amt <= 0) {
       return { ok: false, message: '請輸入大於 0 的借款金額' };
     }
+    if (!this.isUnlimitedMode()) {
+      const remaining = this.getRemainingBorrowLimit();
+      if (amt > remaining) {
+        return {
+          ok: false,
+          message: `超出富貴商銀目前授信額度（淨資產 ${this.getCurrentLoanCapMult()} 倍，尚餘可借 ${formatCurrency(remaining)}）`,
+        };
+      }
+    }
     this.state.cash += amt;
     this.state.debt += amt;
+    const rateStr = `${(this.getCurrentLoanRate() * 100).toFixed(1).replace(/\.0$/, '')}%`;
+    const capStr = this.isUnlimitedMode() ? '無額度上限' : `目前上限 ${this.getCurrentLoanCapMult()}x`;
     return {
       ok: true,
-      message: `已向富貴商銀借入 ${formatCurrency(amt)}（無額度上限，季利率 3%）`,
+      message: `已向富貴商銀借入 ${formatCurrency(amt)}（${capStr}，目前季利率 ${rateStr}）`,
     };
   }
 
@@ -2162,6 +2764,334 @@ class TwStockGameEngine {
       ok: true,
       message: `已償還銀行借款 ${formatCurrency(actualPay)}，剩餘負債 ${formatCurrency(this.state.debt)}`,
     };
+  }
+
+  // ---------------- 獨立 NPC「房地產（富邸地產）」：成屋收租與預售屋槓桿交易 ----------------
+
+  buyRealEstate(catalogId) {
+    if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
+    const catalog = this.data.REAL_ESTATE_CATALOG || [];
+    const item = catalog.find((x) => x.id === catalogId);
+    if (!item) return { ok: false, message: '找不到該房地產標的' };
+
+    const currentPrice = (this.state.realEstatePrices || {})[item.id] || item.basePrice;
+    const isPresale = item.type === 'presale';
+    const downPayment = isPresale ? Math.round(currentPrice * item.downPaymentRatio) : currentPrice;
+    const buyFee = isPresale ? 0 : Math.round(currentPrice * RE_BUY_FEE_RATE);
+    const totalCashOut = downPayment + buyFee;
+
+    if (totalCashOut > this.state.cash) {
+      return {
+        ok: false,
+        message: `可用現金不足（需要 ${formatCurrency(totalCashOut)}，目前現金 ${formatCurrency(this.state.cash)}，可先至銀行融資）`,
+      };
+    }
+
+    this.state.cash -= totalCashOut;
+    this.state.realEstateOwned = this.state.realEstateOwned || [];
+    const prop = {
+      uid: `re_${this.state.realEstateUidCounter++}`,
+      catalogId: item.id,
+      name: item.name,
+      area: item.area,
+      type: item.type,
+      purchasePrice: currentPrice,
+      currentPrice,
+      downPayment,
+      totalCost: totalCashOut,
+      monthlyRentRate: item.monthlyRentRate || 0,
+      daysHeld: 0,
+      deliveryDaysLeft: isPresale ? item.deliveryDays : 0,
+      totalRentCollected: 0,
+      boughtAt: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth}`,
+    };
+    this.state.realEstateOwned.unshift(prop);
+    this.state.yearTradesCount += 1;
+
+    this.state.tradeLog.unshift({
+      time: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth} ${formatMinuteToClock(this.state.minuteIndex)}`,
+      side: 're_buy',
+      stockId: item.id,
+      code: isPresale ? '預售屋' : '成屋',
+      name: item.name,
+      qty: 1,
+      price: currentPrice,
+      total: totalCashOut,
+      pnl: null,
+    });
+    if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
+
+    this.checkBankruptcy('購屋支出後淨資產歸零！');
+    return {
+      ok: true,
+      property: prop,
+      message: isPresale
+        ? `🏗️ 已簽約預售屋【${item.name}】（總價 ${formatCurrency(currentPrice)}，付 20% 自備款 ${formatCurrency(downPayment)}，${item.deliveryDays} 日後完工交屋）`
+        : `🏠 已購入成屋【${item.name}】（總價 ${formatCurrency(currentPrice)} + 規費 ${formatCurrency(buyFee)}，每月自動收租）`,
+    };
+  }
+
+  sellRealEstate(uid, autoDelivery = false) {
+    if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
+    this.state.realEstateOwned = this.state.realEstateOwned || [];
+    const idx = this.state.realEstateOwned.findIndex((p) => p.uid === uid);
+    if (idx < 0) return { ok: false, message: '找不到該筆持有房產' };
+
+    const [prop] = this.state.realEstateOwned.splice(idx, 1);
+    const val = this.getRealEstatePropertyValuation(prop);
+    const realized = val.pnl;
+
+    this.state.cash += val.netValue;
+    this.state.realizedPnL += realized;
+    this.state.yearTradesCount += 1;
+    this.state.yearTotalSells += 1;
+    if (realized > 0) this.state.yearWinningSells += 1;
+
+    this.state.tradeLog.unshift({
+      time: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth} ${formatMinuteToClock(this.state.minuteIndex)}`,
+      side: autoDelivery ? 're_deliver' : 're_sell',
+      stockId: prop.catalogId,
+      code: prop.type === 'presale' ? '預售屋' : '成屋',
+      name: prop.name,
+      qty: 1,
+      price: prop.currentPrice,
+      total: val.netValue,
+      pnl: realized,
+    });
+    if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
+
+    this.checkBankruptcy('房產處分結算後已實現淨資產歸零或為負數，破產出場！');
+    const actionTxt = autoDelivery
+      ? '完工交屋結算'
+      : prop.type === 'presale'
+      ? '換約轉售'
+      : '售出成屋';
+    return {
+      ok: true,
+      realized,
+      netValue: val.netValue,
+      message: `🏠 ${actionTxt}【${prop.name}】實收 ${formatCurrency(val.netValue)}，實現損益 ${realized >= 0 ? '+' : ''}${formatCurrency(realized)}`,
+    };
+  }
+
+  _updateDailyRealEstateAndPolicies(events, isMonthEnd) {
+    let rentEarned = 0;
+    const presaleSettled = [];
+    const policyEvents = [];
+
+    // 1) 更新全台房價指數（HPI）與各成屋／預售屋報價（參考利率政策、獨立房市事件與營建族群氣氛）
+    const bp = this.state.bankPolicy || {};
+    const he = this.state.housingEvent || null;
+    const conPrev = this.state.prevCloses.construction || 1;
+    const conRet = conPrev > 0 ? ((this.state.prices.construction || conPrev) - conPrev) / conPrev : 0;
+
+    const hpiRet = clamp(
+      0.00028 +
+        (bp.biasDaysLeft > 0 ? bp.houseDailyBias || 0 : 0) +
+        (he ? he.dailyHpiBias || 0 : 0) +
+        conRet * 0.06 +
+        gaussianRandom() * 0.0020,
+      -0.018,
+      0.018
+    );
+    this.state.housePriceIndex = Math.max(55, Number(((this.state.housePriceIndex || 100) * (1 + hpiRet)).toFixed(2)));
+    this.state.housePriceHistory = this.state.housePriceHistory || [];
+    this.state.housePriceHistory.push(this.state.housePriceIndex);
+    if (this.state.housePriceHistory.length > 120) this.state.housePriceHistory.shift();
+
+    this.state.realEstatePrices = this.state.realEstatePrices || {};
+    const catalog = this.data.REAL_ESTATE_CATALOG || [];
+    catalog.forEach((item) => {
+      const prevP = this.state.realEstatePrices[item.id] || item.basePrice;
+      const eventPart = he
+        ? (he.dailyHpiBias * (item.eventSensitivity - item.hpiSensitivity) +
+            (item.type === 'presale' ? he.presaleBonusBias || 0 : 0))
+        : 0;
+      const noise = gaussianRandom() * (item.type === 'presale' ? 0.0036 : 0.0016);
+      const itemRet = clamp(hpiRet * item.hpiSensitivity + eventPart + noise, -0.032, 0.035);
+      const rawNext = prevP * (1 + itemRet);
+      const rounded = Math.max(Math.round(item.basePrice * 0.45), Math.round(rawNext / 10000) * 10000);
+      this.state.realEstatePrices[item.id] = rounded;
+    });
+
+    // 同步持有房產報價、月底發放房租、預售屋交屋倒數
+    const ownedSnapshot = (this.state.realEstateOwned || []).slice();
+    ownedSnapshot.forEach((prop) => {
+      prop.currentPrice = this.state.realEstatePrices[prop.catalogId] || prop.currentPrice;
+      prop.daysHeld = (prop.daysHeld || 0) + 1;
+
+      if (prop.type === 'existing' && isMonthEnd && prop.monthlyRentRate > 0) {
+        const ratio = Math.max(0.15, Math.min(1, prop.daysHeld / TRADING_DAYS_PER_MONTH));
+        const rent = Math.round(prop.currentPrice * prop.monthlyRentRate * ratio);
+        if (rent > 0) {
+          this.state.cash += rent;
+          prop.totalRentCollected = (prop.totalRentCollected || 0) + rent;
+          this.state.totalRentIncome = (this.state.totalRentIncome || 0) + rent;
+          this.state.yearRentIncome = (this.state.yearRentIncome || 0) + rent;
+          rentEarned += rent;
+        }
+      }
+
+      if (prop.type === 'presale') {
+        prop.deliveryDaysLeft = Math.max(0, (prop.deliveryDaysLeft || 1) - 1);
+        if (prop.deliveryDaysLeft <= 0 && this.state.status !== 'bankrupt') {
+          const res = this.sellRealEstate(prop.uid, true);
+          if (res.ok) {
+            presaleSettled.push({ name: prop.name, netValue: res.netValue, realized: res.realized });
+            events.push({ type: 'realestate_delivery', text: res.message });
+          }
+        }
+      }
+    });
+
+    if (rentEarned > 0) {
+      events.push({
+        type: 'rent',
+        amount: rentEarned,
+        text: `🏠 本月房租入帳：成屋租金共收得 ${formatCurrency(rentEarned)}！`,
+      });
+    }
+
+    // 2) NPC 銀行政策事件倒數與隨機觸發（額度 10x / 2x、央行降息 1.5% / 升息 5.5%）
+    if (this.state.bankPolicy) {
+      if (this.state.bankPolicy.biasDaysLeft > 0) {
+        this.state.bankPolicy.biasDaysLeft -= 1;
+      }
+      if (this.state.bankPolicy.code !== 'normal') {
+        this.state.bankPolicy.daysLeft = Math.max(0, (this.state.bankPolicy.daysLeft || 1) - 1);
+        if (this.state.bankPolicy.daysLeft <= 0) {
+          this.state.bankPolicy = {
+            code: 'normal',
+            label: this.isUnlimitedMode() ? '常態授信（無上限・季息 3%）' : '常態授信（5x・季息 3%）',
+            banner: null,
+            capMult: DEFAULT_BANK_LOAN_CAP_MULT,
+            rate: QUARTERLY_LOAN_RATE,
+            daysLeft: 0,
+            stockDailyBias: 0,
+            bondDailyBias: 0,
+            goldDailyBias: 0,
+            houseDailyBias: 0,
+            biasDaysLeft: 0,
+            tone: 'info',
+          };
+          this.state.bankPolicyCooldown = 12 + Math.floor(Math.random() * 10);
+          const msg = '🏦 富貴商銀利率與授信政策已恢復常態基準。';
+          events.push({ type: 'bank_policy', text: msg });
+          policyEvents.push(msg);
+        }
+      } else {
+        this.state.bankPolicyCooldown = Math.max(0, (this.state.bankPolicyCooldown || 0) - 1);
+        if (this.state.bankPolicyCooldown <= 0 && Math.random() < 0.24) {
+          const allBankEvents = this.data.BANK_POLICY_EVENTS || [];
+          const pool = this.isUnlimitedMode()
+            ? allBankEvents.filter((e) => e.code === 'rate_cut' || e.code === 'rate_hike')
+            : allBankEvents;
+          if (pool.length > 0) {
+            const ev = pool[Math.floor(Math.random() * pool.length)];
+            const dur = ev.minDays + Math.floor(Math.random() * (ev.maxDays - ev.minDays + 1));
+            this.state.bankPolicy = {
+              code: ev.code,
+              label: this.isUnlimitedMode()
+                ? `${ev.code === 'rate_cut' ? '央行降息（無上限・季息 1.5%）' : '央行升息（無上限・季息 5.5%）'}`
+                : ev.label,
+              banner: ev.banner,
+              capMult: ev.capMult,
+              rate: ev.rate,
+              daysLeft: dur,
+              stockDailyBias: ev.stockDailyBias,
+              bondDailyBias: ev.bondDailyBias,
+              goldDailyBias: ev.goldDailyBias,
+              houseDailyBias: ev.houseDailyBias,
+              biasDaysLeft: Math.min(dur, 10),
+              tone: ev.tone,
+            };
+            events.push({ type: 'bank_policy', text: ev.banner });
+            policyEvents.push(ev.banner);
+            this._pushTickAlert(ev.banner, ev.tone === 'up' ? 'success' : 'warn');
+          }
+        }
+      }
+    }
+
+    // 3) NPC 券商政策事件倒數與隨機觸發（放寬借券 6x 費減半 / 收緊借券 1.2x 費調高）
+    if (this.state.brokerPolicy) {
+      if (this.state.brokerPolicy.code !== 'normal') {
+        this.state.brokerPolicy.daysLeft = Math.max(0, (this.state.brokerPolicy.daysLeft || 1) - 1);
+        if (this.state.brokerPolicy.daysLeft <= 0) {
+          this.state.brokerPolicy = {
+            code: 'normal',
+            label: this.isUnlimitedMode() ? '常態券源（無上限）' : '常態券源（3x）',
+            banner: null,
+            capMult: SHORT_LEVERAGE_CAP,
+            feeMult: 1.0,
+            daysLeft: 0,
+            tone: 'info',
+          };
+          this.state.brokerPolicyCooldown = 14 + Math.floor(Math.random() * 10);
+          const msg = '📊 大發證券借券額度與費率已恢復常態基準。';
+          events.push({ type: 'broker_policy', text: msg });
+          policyEvents.push(msg);
+        }
+      } else {
+        this.state.brokerPolicyCooldown = Math.max(0, (this.state.brokerPolicyCooldown || 0) - 1);
+        if (this.state.brokerPolicyCooldown <= 0 && Math.random() < 0.22) {
+          const pool = this.data.BROKER_POLICY_EVENTS || [];
+          if (pool.length > 0) {
+            const ev = pool[Math.floor(Math.random() * pool.length)];
+            const dur = ev.minDays + Math.floor(Math.random() * (ev.maxDays - ev.minDays + 1));
+            const bannerTxt = this.isUnlimitedMode()
+              ? ev.code === 'loose'
+                ? '📊 券商快訊：大發證券機構券源大增，借券手續費限時 5 折優惠！'
+                : '📊 券商快訊：市場融券需求升溫，大發證券短期調升借券費率！'
+              : ev.banner;
+            this.state.brokerPolicy = {
+              code: ev.code,
+              label: this.isUnlimitedMode()
+                ? ev.code === 'loose'
+                  ? '券源充裕（無上限・費減半）'
+                  : '融券熱絡（無上限・費調高）'
+                : ev.label,
+              banner: bannerTxt,
+              capMult: ev.capMult,
+              feeMult: ev.feeMult,
+              daysLeft: dur,
+              tone: ev.tone,
+            };
+            events.push({ type: 'broker_policy', text: bannerTxt });
+            policyEvents.push(bannerTxt);
+            this._pushTickAlert(bannerTxt, ev.tone === 'up' ? 'success' : 'warn');
+          }
+        }
+      }
+    }
+
+    // 4) 獨立房市事件倒數與隨機觸發
+    if (this.state.housingEvent) {
+      this.state.housingEvent.daysLeft = Math.max(0, (this.state.housingEvent.daysLeft || 1) - 1);
+      if (this.state.housingEvent.daysLeft <= 0) {
+        this.state.housingEvent = null;
+        this.state.housingEventCooldown = 10 + Math.floor(Math.random() * 10);
+      }
+    } else {
+      this.state.housingEventCooldown = Math.max(0, (this.state.housingEventCooldown || 0) - 1);
+      if (this.state.housingEventCooldown <= 0 && Math.random() < 0.25) {
+        const pool = this.data.REAL_ESTATE_EVENTS || [];
+        if (pool.length > 0) {
+          const ev = pool[Math.floor(Math.random() * pool.length)];
+          const dur = ev.minDays + Math.floor(Math.random() * (ev.maxDays - ev.minDays + 1));
+          this.state.housingEvent = {
+            ...ev,
+            daysLeft: dur,
+          };
+          const msg = `${ev.title}：${ev.desc}`;
+          events.push({ type: 'housing_event', text: msg });
+          policyEvents.push(msg);
+          this._pushTickAlert(msg, ev.tone === 'up' ? 'success' : 'warn');
+        }
+      }
+    }
+
+    return { rentEarned, presaleSettled, policyEvents };
   }
 
   // ---------------- 警察工作系統（一個月 7 萬 = 20 天 × 3,500） ----------------
@@ -2333,16 +3263,22 @@ class TwStockGameEngine {
       this.state.yearBrokerFeePaid += dailyBorrowFeeCharged;
     }
 
-    // 2) 檢查盤後破產
-    if (this.checkBankruptcy('今日收盤結算，總淨資產歸零或為負數，破產出場！')) {
+    // 2) 月底／季底／年底判斷 + 房地產收租／預售交屋與銀行／券商／房市政策更新
+    const isMonthEnd = this.state.dayInMonth === TRADING_DAYS_PER_MONTH;
+    const isQuarterEnd = isMonthEnd && this.state.monthInQuarter === MONTHS_PER_QUARTER;
+    const isYearEnd = isQuarterEnd && this.state.quarter === QUARTERS_PER_YEAR;
+
+    const { rentEarned, presaleSettled, policyEvents } = this._updateDailyRealEstateAndPolicies(events, isMonthEnd);
+    if (this.state.status === 'bankrupt') {
       events.push({ type: 'bankrupt', text: this.state.bankruptReason });
       return events;
     }
 
-    // 3) 月底檢查（每 20 天為一個月）
-    const isMonthEnd = this.state.dayInMonth === TRADING_DAYS_PER_MONTH;
-    const isQuarterEnd = isMonthEnd && this.state.monthInQuarter === MONTHS_PER_QUARTER;
-    const isYearEnd = isQuarterEnd && this.state.quarter === QUARTERS_PER_YEAR;
+    // 2.5) 檢查盤後破產
+    if (this.checkBankruptcy('今日收盤結算，總淨資產歸零或為負數，破產出場！')) {
+      events.push({ type: 'bankrupt', text: this.state.bankruptReason });
+      return events;
+    }
 
     if (isMonthEnd) {
       const qSched = this._getCurrentQuarterSchedule();
@@ -2354,14 +3290,16 @@ class TwStockGameEngine {
       });
     }
 
-    // 4) 季底檢查（每 3 個月為一季）：扣除 3% 借款季息 + 紀錄季成績
+    // 4) 季底檢查（每 3 個月為一季）：依當前銀行季利率扣除借款利息 + 紀錄季成績
     let quarterInterestCharged = 0;
     if (isQuarterEnd) {
       const qSched = this._getCurrentQuarterSchedule();
       this._verifyQuarterlyRumors(this.state.year, this.state.quarter, qSched);
 
       if (this.state.debt > 0) {
-        quarterInterestCharged = Math.round(this.state.debt * QUARTERLY_LOAN_RATE);
+        const curRate = this.getCurrentLoanRate();
+        const ratePctStr = `${(curRate * 100).toFixed(1).replace(/\.0$/, '')}%`;
+        quarterInterestCharged = Math.round(this.state.debt * curRate);
         if (this.state.cash >= quarterInterestCharged) {
           this.state.cash -= quarterInterestCharged;
         } else {
@@ -2374,7 +3312,7 @@ class TwStockGameEngine {
         events.push({
           type: 'interest',
           amount: quarterInterestCharged,
-          text: `🏦 季底結算：富貴商銀扣除本季 3% 借款利息 ${formatCurrency(quarterInterestCharged)}`,
+          text: `🏦 季底結算：富貴商銀扣除本季 ${ratePctStr} 借款利息 ${formatCurrency(quarterInterestCharged)}`,
         });
       }
 
@@ -2385,13 +3323,17 @@ class TwStockGameEngine {
         endNetAssets: this.getNetAssets(),
       });
 
-      if (this.checkBankruptcy(`季底扣除 3% 銀行借款利息 ${formatCurrency(quarterInterestCharged)} 後，淨資產歸零破產！`)) {
+      const ratePctStr = `${(this.getCurrentLoanRate() * 100).toFixed(1).replace(/\.0$/, '')}%`;
+      if (this.checkBankruptcy(`季底扣除 ${ratePctStr} 銀行借款利息 ${formatCurrency(quarterInterestCharged)} 後，淨資產歸零破產！`)) {
         events.push({ type: 'bankrupt', text: this.state.bankruptReason });
         return events;
       }
     }
 
-    // 5) 產生下個月／下一季的 80/20 小道消息（如果不是年終結算前夕）
+    // 4.5) 檢查特殊模式隱藏階段轉換（靜默執行）
+    this._checkLeekHarvestTransition();
+
+    // 5) 產生下個月／下一季的小道消息（如果不是年終結算前夕）
     const newRumors = [];
     if (isMonthEnd && !isYearEnd) {
       let nextQ = this.state.quarter;
@@ -2401,13 +3343,16 @@ class TwStockGameEngine {
         nextM = 1;
       }
       const nextQSched = this.state.yearSchedule.quarters[nextQ - 1];
+      const rumorTrueProb = this._getRumorTrueProb();
       const mRumor = generateMonthlyRumor(
         this.data,
         this.state.year,
         nextQ,
         nextM,
         nextQSched.monthlySummaries[nextM - 1],
-        this.state.rumorCounter++
+        this.state.rumorCounter++,
+        false,
+        rumorTrueProb
       );
       this.state.rumors.unshift(mRumor);
       newRumors.push(mRumor);
@@ -2419,7 +3364,9 @@ class TwStockGameEngine {
           this.state.year,
           nextQ,
           nextQSched,
-          this.state.rumorCounter++
+          this.state.rumorCounter++,
+          false,
+          rumorTrueProb
         );
         this.state.rumors.unshift(qRumor);
         newRumors.push(qRumor);
@@ -2470,6 +3417,9 @@ class TwStockGameEngine {
       forcedLiquidations: (this.state.todayForcedLiquidations || []).slice(),
       dailyBorrowFeeCharged,
       quarterInterestCharged,
+      rentEarned,
+      presaleSettled,
+      policyEvents,
       newRumors,
       isMonthEnd,
       isQuarterEnd,
@@ -2533,6 +3483,7 @@ class TwStockGameEngine {
     let worstStock = null;
     Object.entries(this.state.yearStockPnL).forEach(([id, pnl]) => {
       const s = this.data.TW_STOCKS_BASE.find((x) => x.id === id);
+      if (!s) return;
       if (!bestStock || pnl > bestStock.pnl) bestStock = { name: s.name, code: s.code, pnl };
       if (!worstStock || pnl < worstStock.pnl) worstStock = { name: s.name, code: s.code, pnl };
     });
@@ -2556,6 +3507,7 @@ class TwStockGameEngine {
       interestPaid: this.state.yearInterestPaid,
       brokerFeePaid: this.state.yearBrokerFeePaid || 0,
       policeIncome: this.state.yearPoliceIncome,
+      rentIncome: this.state.yearRentIncome || 0,
       rumorStats: { total: verifiedRumors.length, trueCount: trueRumorCount },
       revealedQuarters: this.state.quarterSnapshots.map((qs) => ({
         quarter: qs.quarter,
@@ -2595,7 +3547,7 @@ class TwStockGameEngine {
     const nextYear = this.state.year + 1;
     const prevIds = this.state.usedQuarterIds.slice(-4);
     // 以前一年度最終收盤股價與收盤點數為基準，僅複製新年度打亂歷史季度的漲跌比例
-    const newSched = buildYearSchedule(this.data, this.state.prices, this.state.taiex, prevIds);
+    const newSched = buildYearSchedule(this.data, this.state.prices, this.state.taiex, prevIds, this.state.gameMode, nextYear);
 
     this.state.year = nextYear;
     this.state.quarter = 1;
@@ -2613,14 +3565,16 @@ class TwStockGameEngine {
     this.state.yearInterestPaid = 0;
     this.state.yearBrokerFeePaid = 0;
     this.state.yearPoliceIncome = 0;
+    this.state.yearRentIncome = 0;
     this.state.yearStockPnL = {};
     this.state.yearEquityCurve = [{ day: 0, netAssets: curNet, taiex: this.state.taiex }];
     this.state.quarterSnapshots = [];
     this.state.annualReport = null;
 
+    const rumorTrueProb = this._getRumorTrueProb();
     const q1Sched = newSched.quarters[0];
-    const qRumor = generateQuarterlyRumor(this.data, nextYear, 1, q1Sched, this.state.rumorCounter++, true);
-    const mRumor = generateMonthlyRumor(this.data, nextYear, 1, 1, q1Sched.monthlySummaries[0], this.state.rumorCounter++, true);
+    const qRumor = generateQuarterlyRumor(this.data, nextYear, 1, q1Sched, this.state.rumorCounter++, true, rumorTrueProb);
+    const mRumor = generateMonthlyRumor(this.data, nextYear, 1, 1, q1Sched.monthlySummaries[0], this.state.rumorCounter++, true, rumorTrueProb);
     this.state.rumors.unshift(mRumor, qRumor);
     this.state.unreadRumors += 2;
 
@@ -2641,6 +3595,13 @@ class TwStockGameEngine {
       const parsed = JSON.parse(jsonStr);
       if (!parsed || !parsed.yearSchedule || !parsed.prices) return false;
       // 向下相容舊存檔
+      parsed.gameMode = parsed.gameMode === 'leek' ? 'leek' : 'normal';
+      parsed.leekState = parsed.leekState || {
+        phase: 'fatten',
+        peakNetAssets: INITIAL_CASH,
+        harvestTriggeredDay: null,
+        stockTraps: {},
+      };
       parsed.dayLongs = parsed.dayLongs || {};
       parsed.borrowedPool = parsed.borrowedPool || {};
       parsed.borrowShorts = parsed.borrowShorts || {};
@@ -2650,14 +3611,96 @@ class TwStockGameEngine {
       parsed.todayForcedLiquidations = Array.isArray(parsed.todayForcedLiquidations) ? parsed.todayForcedLiquidations : [];
       parsed.totalBrokerFeePaid = parsed.totalBrokerFeePaid || 0;
       parsed.yearBrokerFeePaid = parsed.yearBrokerFeePaid || 0;
+      parsed.limitLockState = parsed.limitLockState || {};
+      parsed.limitLockVolume = parsed.limitLockVolume || {};
+
+      // 補齊房地產與銀行／券商隨機政策狀態
+      parsed.housePriceIndex = typeof parsed.housePriceIndex === 'number' ? parsed.housePriceIndex : 100.0;
+      parsed.housePriceHistory = Array.isArray(parsed.housePriceHistory) ? parsed.housePriceHistory : [100.0];
+      parsed.realEstatePrices = parsed.realEstatePrices || {};
+      (this.data.REAL_ESTATE_CATALOG || []).forEach((item) => {
+        if (!parsed.realEstatePrices[item.id]) parsed.realEstatePrices[item.id] = item.basePrice;
+      });
+      parsed.realEstateOwned = Array.isArray(parsed.realEstateOwned) ? parsed.realEstateOwned : [];
+      parsed.realEstateUidCounter = parsed.realEstateUidCounter || parsed.realEstateOwned.length + 1;
+      parsed.totalRentIncome = parsed.totalRentIncome || 0;
+      parsed.yearRentIncome = parsed.yearRentIncome || 0;
+      if (parsed.housingEvent === undefined) parsed.housingEvent = null;
+      if (typeof parsed.housingEventCooldown !== 'number') parsed.housingEventCooldown = 10;
+
+      parsed.bankPolicy = parsed.bankPolicy || {
+        code: 'normal',
+        label: parsed.gameMode === 'leek' ? '常態授信（無上限・季息 3%）' : '常態授信（5x・季息 3%）',
+        banner: null,
+        capMult: DEFAULT_BANK_LOAN_CAP_MULT,
+        rate: QUARTERLY_LOAN_RATE,
+        daysLeft: 0,
+        stockDailyBias: 0,
+        bondDailyBias: 0,
+        goldDailyBias: 0,
+        houseDailyBias: 0,
+        biasDaysLeft: 0,
+        tone: 'info',
+      };
+      if (typeof parsed.bankPolicyCooldown !== 'number') parsed.bankPolicyCooldown = 12;
+
+      parsed.brokerPolicy = parsed.brokerPolicy || {
+        code: 'normal',
+        label: parsed.gameMode === 'leek' ? '常態券源（無上限）' : '常態券源（3x）',
+        banner: null,
+        capMult: SHORT_LEVERAGE_CAP,
+        feeMult: 1.0,
+        daysLeft: 0,
+        tone: 'info',
+      };
+      if (typeof parsed.brokerPolicyCooldown !== 'number') parsed.brokerPolicyCooldown = 14;
+
+      // 若為舊版 12 檔存檔，自動補齊新增的 ETF、黃金、美債標的以免查詢錯誤
+      let missingAssetInPlan = false;
+      this.data.TW_STOCKS_BASE.forEach((s) => {
+        if (typeof parsed.prices[s.id] !== 'number') {
+          parsed.prices[s.id] = s.basePrice;
+          parsed.prevCloses[s.id] = s.basePrice;
+          parsed.todayOpen[s.id] = s.basePrice;
+          parsed.todayHigh[s.id] = s.basePrice;
+          parsed.todayLow[s.id] = s.basePrice;
+          parsed.todayVolume[s.id] = 0;
+          parsed.stockHistory[s.id] = this._generatePreGameHistory(s);
+          missingAssetInPlan = true;
+        }
+      });
+
       Object.values(parsed.holdings || {}).forEach((pos) => {
         if (pos) {
           if (typeof pos.loanShares !== 'number') pos.loanShares = 0;
           if (typeof pos.loanAvgCost !== 'number') pos.loanAvgCost = 0;
         }
       });
+
       this.state = parsed;
-      if (!this.state.currentIntraday && this.state.currentDayPlan) {
+      if (missingAssetInPlan) {
+        // 為舊存檔的年度排程補上新標的每日計畫，確保今日與後續都能順暢交易
+        (this.state.yearSchedule.quarters || []).forEach((q) => {
+          (q.days || []).forEach((d) => {
+            this.data.TW_STOCKS_BASE.forEach((s) => {
+              if (!d.stocks[s.id]) {
+                const baseP = parsed.prices[s.id] || s.basePrice;
+                d.stocks[s.id] = {
+                  prevClose: baseP,
+                  targetOpen: baseP,
+                  targetClose: baseP,
+                  limits: getDailyLimits(baseP),
+                  actualRet: 0,
+                  overnightTrap: false,
+                  intradayProfile: 'steady',
+                  chips: { foreignNet: 0, trustNet: 0, dealerNet: 0, marginChange: 0 },
+                };
+              }
+            });
+          });
+        });
+        this._prepareCurrentDay();
+      } else if (!this.state.currentIntraday && this.state.currentDayPlan) {
         this.state.currentIntraday = generateIntradayData(this.data, this.state.currentDayPlan);
       }
       return true;
@@ -2678,12 +3721,18 @@ if (typeof module !== 'undefined' && module.exports) {
     REAL_SECONDS_PER_DAY,
     INITIAL_CASH,
     QUARTERLY_LOAN_RATE,
+    DEFAULT_BANK_LOAN_CAP_MULT,
     MONTHLY_POLICE_SALARY,
     DAILY_POLICE_SALARY,
     DAY_TRADE_TAX_RATE,
     BORROW_SETUP_FEE_RATE,
     DAILY_BORROW_FEE_RATE,
     LOAN_FORCE_LIQUIDATION_DROP,
+    RE_BUY_FEE_RATE,
+    RE_SELL_FEE_RATE,
+    RE_PRESALE_TRANSFER_FEE,
+    getAssetSellTaxRate,
+    isEquityStock,
     getTwseTick,
     roundTwseTick,
     floorTwseTick,

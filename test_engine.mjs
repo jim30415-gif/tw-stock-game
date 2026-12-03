@@ -9,20 +9,35 @@ const {
   INITIAL_CASH,
   MONTHLY_POLICE_SALARY,
   QUARTERLY_LOAN_RATE,
+  DEFAULT_BANK_LOAN_CAP_MULT,
   getDailyLimits,
+  buildOrderBook,
+  isEquityStock,
+  getAssetSellTaxRate,
 } = engineLib;
 
-console.log('=== 《盲盒台股風雲》引擎自動化驗證 ===');
+console.log('=== 《少年股神》引擎自動化驗證 ===');
 
-// 1. 驗證 12 檔上市股票產業完整覆蓋
-assert.equal(dataLib.TW_STOCKS_BASE.length, 12, '必須有 12 檔上市股票');
+// 1. 驗證 12 檔上市產業股 + 3 檔多元資產（指數 ETF、黃金、美債）與 27 季歷史池（含新增 3 空頭季）
+assert.equal(dataLib.TW_STOCKS_BASE.length, 15, '必須有 15 檔可交易市場標的（12 個股 + ETF + 黃金 + 美債）');
+const equityStocks = dataLib.TW_STOCKS_BASE.filter((s) => isEquityStock(s));
+assert.equal(equityStocks.length, 12, '必須有 12 檔台股產業代表股');
 const expectedSectors = [
   '航運', '醫療生科', '塑化', '半導體', '電子遊戲', '電腦3C',
   '綠能環保', '鋼鐵業', '食品公司', '銀行保險', '建材營造', '數位雲端',
 ];
-const actualSectors = dataLib.TW_STOCKS_BASE.map((s) => s.sector);
-assert.deepEqual(actualSectors, expectedSectors, '12 個產業必須完全吻合需求');
-console.log('✅ 1. 12 檔上市股票與現實原型完整驗證通過');
+assert.deepEqual(equityStocks.map((s) => s.sector), expectedSectors, '12 個產業必須完全吻合需求');
+const macroIds = dataLib.TW_STOCKS_BASE.filter((s) => !isEquityStock(s)).map((s) => s.id);
+assert.deepEqual(macroIds, ['etf_tw', 'gold', 'ustbond'], '必須包含指數 ETF、黃金、美債 3 檔資產');
+assert.ok(
+  dataLib.TW_STOCKS_BASE.every((s) => !String(s.code).includes('0050') && !String(s.name).includes('0050')),
+  '標的名稱與代號不得出現 0050 字樣'
+);
+assert.equal(dataLib.HISTORICAL_QUARTERS.length, 27, '歷史季度池應包含新增之 3 個空頭歷史季（共 27 季）');
+['2002_Q3', '2004_Q2', '2008_Q2'].forEach((qid) => {
+  assert.ok(dataLib.HISTORICAL_QUARTERS.some((q) => q.id === qid && q.regime === 'bear'), `必須包含空頭季 ${qid}`);
+});
+console.log('✅ 1. 12 檔產業股 + ETF／黃金／美債（共 15 檔）與 27 季平衡歷史池驗證通過');
 
 // 2. 驗證初始資金、季走勢貼合真實歷史大盤走勢、±10% 漲跌停限制
 const engine = new TwStockGameEngine(dataLib);
@@ -43,7 +58,6 @@ for (let q = 0; q < 4; q++) {
     drift < 0.06,
     `季走勢 ${hq.quarterLabel} 偏差過大: target=${(targetQ * 100).toFixed(1)}%, actual=${(actualQ * 100).toFixed(1)}%`
   );
-  // 驗證每日 12 檔價格都在 ±10% 漲跌停內
   for (const d of qSched.days) {
     for (const s of dataLib.TW_STOCKS_BASE) {
       const sp = d.stocks[s.id];
@@ -58,32 +72,35 @@ console.log(`✅ 2. 歷史季走勢與真實台股對齊（最大偏差 ${(maxQu
 // 3. 驗證 270 分鐘盤中走勢、買賣下單、手續費與證交稅、實現損益
 engine.startTradingDay();
 assert.equal(engine.state.status, 'trading');
-const buyRes = engine.buyStock('semi', 1000); // 買 1 張台晶半導體
+const buyRes = engine.buyStock('semi', 1000);
 assert.equal(buyRes.ok, true, '應成功買進 1 張');
 assert.equal(engine.state.holdings.semi.shares, 1000);
 assert.ok(engine.state.cash < INITIAL_CASH);
 
-// 推進 60 分鐘並賣出 500 股（零股）
 engine.stepMinutes(60);
 const sellRes = engine.sellStock('semi', 500);
 assert.equal(sellRes.ok, true, '應成功賣出 500 股');
 assert.equal(engine.state.holdings.semi.shares, 500);
 console.log('✅ 3. 盤中買賣張數/零股、手續費證交稅、損益追蹤通過');
 
-// 4. 驗證 NPC 銀行無上限借貸與 3% 季利率計算
-const bigLoan = 50000000; // 借 5000 萬（無上限）
-const loanRes = engine.borrowFromBank(bigLoan);
-assert.equal(loanRes.ok, true, 'NPC 銀行必須無上限借貸');
-assert.equal(engine.state.debt, bigLoan);
-assert.equal(engine.getEstimatedQuarterlyInterest(), Math.round(bigLoan * QUARTERLY_LOAN_RATE));
-const repayRes = engine.repayBank(bigLoan);
+// 4. 驗證一般模式 NPC 銀行常態 5 倍總淨資產上限與 3% 季利率計算
+const netNow4 = engine.getNetAssets();
+const overCapRes = engine.borrowFromBank(Math.round(netNow4 * DEFAULT_BANK_LOAN_CAP_MULT) + 500000);
+assert.equal(overCapRes.ok, false, '一般模式借款超過總淨資產 5 倍時必須遭拒');
+const validLoan = Math.round(netNow4 * 4.5);
+const loanRes = engine.borrowFromBank(validLoan);
+assert.equal(loanRes.ok, true, '5 倍額度內應可順利借入');
+assert.equal(engine.state.debt, validLoan);
+assert.equal(engine.getEstimatedQuarterlyInterest(), Math.round(validLoan * QUARTERLY_LOAN_RATE));
+const repayRes = engine.repayBank(validLoan);
 assert.equal(repayRes.ok, true);
 assert.equal(engine.state.debt, 0);
-console.log('✅ 4. NPC 銀行無上限借貸、還款與 0.03 季利率計算通過');
+console.log('✅ 4. 一般模式銀行 5 倍淨資產上限驗證、還款與 0.03 季利率計算通過');
 
 // 5. 驗證當警察工作一個月（20 天）實領 70,000 元，以及完整跑完 240 天觸發年度結算、接著繼續第 2 年
 const eng2 = new TwStockGameEngine(dataLib);
 eng2.createNewGame();
+eng2.state.bankPolicyCooldown = 999; // 固定常態 3% 利率以驗證精準扣息
 let policeSalary = 0;
 for (let i = 0; i < TRADING_DAYS_PER_MONTH; i++) {
   const r = eng2.workPoliceSingleDay();
@@ -94,7 +111,6 @@ assert.equal(policeSalary, MONTHLY_POLICE_SALARY, '當警察滿 20 天必須實�
 assert.equal(eng2.state.cash, INITIAL_CASH + MONTHLY_POLICE_SALARY);
 assert.equal(eng2.state.rumors.length, 3, '月底應收到新的下個月小道消息（原有 2 則 + 新增 1 則）');
 
-// 借款 1,000,000 並跑到第 1 季底驗證季利息 30,000 扣除
 eng2.borrowFromBank(1000000);
 for (let i = 0; i < 40; i++) {
   eng2.workPoliceSingleDay();
@@ -102,7 +118,6 @@ for (let i = 0; i < 40; i++) {
 assert.equal(eng2.state.totalInterestPaid, 30000, '第 1 季底應精準扣除 3% 利息 30,000 元');
 eng2.repayBank(1000000);
 
-// 跑完剩下 180 天抵達一年結算（總共 240 天）
 for (let i = 0; i < DAYS_PER_YEAR - 60; i++) {
   eng2.workPoliceSingleDay();
 }
@@ -110,7 +125,6 @@ assert.equal(eng2.state.status, 'annual_settlement', '滿 240 天必須進入年
 assert.equal(eng2.state.annualReport.revealedQuarters.length, 4, '年度結算應揭曉 4 個隱藏歷史季');
 assert.equal(eng2.state.yearPoliceIncome, MONTHLY_POLICE_SALARY * 12, '全年當警察應領 84 萬');
 
-// 測試可以接著繼續第 2 年
 const preYear2Cash = eng2.state.cash;
 eng2.continueToNextYear();
 assert.equal(eng2.state.year, 2, '應順利進入第 2 年');
@@ -118,9 +132,9 @@ assert.equal(eng2.state.status, 'premarket');
 assert.equal(eng2.state.cash, preYear2Cash, '繼續遊玩應保留資產');
 console.log('✅ 5. 警察月薪 7 萬、季底 3% 扣息、滿 1 年結算揭曉盲盒年份、續玩第 2 年全數通過');
 
-// 6. 驗證資產歸零或負數立刻破產 Game Over（60 日警察薪水為 21 萬，故借 5,000 萬 → 季息 150 萬 > 121 萬必破產）
+// 6. 驗證資產歸零或負數立刻破產 Game Over（以高槓桿季息歸零驗證）
 const eng3 = new TwStockGameEngine(dataLib);
-eng3.createNewGame();
+eng3.createNewGame({ mode: 'leek' });
 eng3.borrowFromBank(50000000);
 let wentBankrupt = false;
 for (let d = 0; d < 65; d++) {
@@ -130,11 +144,11 @@ for (let d = 0; d < 65; d++) {
     break;
   }
 }
-assert.equal(wentBankrupt, true, '淨資產歸零或負數時必須立即觸發遊戲結束');
-assert.ok(eng3.getNetAssets() <= 0);
+assert.equal(wentBankrupt, true, '已實現淨資產歸零或負數時必須立即觸發破產');
+assert.ok(eng3.getRealizedNetAssets() <= 0);
 console.log(`✅ 6. 資產歸零/負數即刻觸發破產結束驗證通過（破產時淨值: ${eng3.getNetAssets()}）`);
 
-// 7. 蒙地卡羅驗證小道消息 80% 真 / 20% 假分佈 & 早報含隱藏資訊比例
+// 7. 蒙地卡羅驗證一般模式小道消息 80% 真 / 20% 假分佈 & 早報含隱藏資訊比例
 let trueCount = 0;
 let totalRumors = 0;
 let misleadingPapers = 0;
@@ -162,19 +176,17 @@ assert.ok(trueRatio > 0.72 && trueRatio < 0.88, `小道消息真實率應接近 
 assert.ok(misleadingRatio > 0.50, `早報應常隱瞞關鍵資訊，實測 ${(misleadingRatio * 100).toFixed(1)}%`);
 console.log(`✅ 7. 小道消息真實率實測 ${(trueRatio * 100).toFixed(1)}% (目標 80%, n=${totalRumors})；早報藏雷覆蓋率 ${(misleadingRatio * 100).toFixed(1)}%`);
 
-// 8. 驗證新 NPC 券商：當沖放空免借券＋13:30強制回補、借券放空需先借券＋可留倉過夜＋客觀盤後新聞
+// 8. 驗證新 NPC 券商：當沖放空免借券＋13:30強制回補、借券放空需先整張借券＋可留倉過夜＋客觀盤後新聞
 const eng4 = new TwStockGameEngine(dataLib);
 eng4.createNewGame();
 eng4.startTradingDay();
 
-// 8a) 未借券時，借券放空必須被拒，但當沖放空必須直接成功！
 const failBorrowShort = eng4.borrowShortSell('shipping', 1000);
 assert.equal(failBorrowShort.ok, false, '未向券商借券前不可執行留倉借券放空');
 const okDayShort = eng4.dayTradeShortSell('shipping', 1000);
 assert.equal(okDayShort.ok, true, '當沖放空不需要先借券，應直接成功');
 assert.equal(eng4.state.dayShorts.shipping.shares, 1000);
 
-// 8b) 向 NPC 券商借 2 張台晶半導體，執行 1 張留倉借券放空，並退回未動用的 1 張
 const borrowRes = eng4.borrowSharesFromBroker('semi', 2000);
 assert.equal(borrowRes.ok, true, '應成功向券商借券 2 張');
 assert.equal(eng4.state.borrowedPool.semi, 2000);
@@ -186,7 +198,6 @@ const retRes = eng4.returnUnusedBorrowedShares('semi', 1000);
 assert.equal(retRes.ok, true, '應成功歸還未動用借券');
 assert.equal(eng4.state.borrowedPool.semi, undefined);
 
-// 8c) 收盤後驗證：當沖空單已強制回補、借券空單保留至隔日、每日借券費已扣、盤後新聞無「藏雷/早報沒說」破題字眼
 eng4.skipToMarketClose();
 assert.equal(eng4.state.dayShorts.shipping, undefined, '當沖空單於 13:30 收盤應自動強制回補');
 assert.equal(eng4.state.borrowShorts.semi.shares, 1000, '借券空單應成功留倉過夜');
@@ -197,7 +208,6 @@ const allPostText =
   eng4.state.lastDayDebrief.stockPostNews.map((x) => x.news).join('');
 assert.ok(!allPostText.includes('早報沒說') && !allPostText.includes('藏雷'), '盤後新聞不得出現破題字眼');
 
-// 8d) 隔天開盤買回還券平倉借券空單
 eng4.advanceToNextDay();
 eng4.startTradingDay();
 const coverRes = eng4.borrowShortCover('semi', 1000);
@@ -209,11 +219,10 @@ console.log('✅ 8. NPC 券商借券、當沖放空免借券＆13:30自動回補
 const eng5 = new TwStockGameEngine(dataLib);
 eng5.createNewGame();
 eng5.startTradingDay();
-const startP = eng5.state.prices.food; // 合眾食品 ~75元
+const startP = eng5.state.prices.food;
 const buyTarget = Math.round(startP * 0.96 * 10) / 10;
 const sellTarget = Math.round(startP * 1.04 * 10) / 10;
 
-// 注入特定分鐘走勢來精準驗證觸價買賣
 eng5.state.currentIntraday.series.food.prices[5] = buyTarget - 0.5;
 eng5.state.currentIntraday.series.food.prices[10] = sellTarget + 0.5;
 
@@ -246,7 +255,6 @@ const dlBuyRes = eng6.dayTradeLongBuy('shipping', 2000);
 assert.equal(dlBuyRes.ok, true, '當沖做多應成功建倉 2 張');
 assert.equal(eng6.state.dayLongs.shipping.shares, 2000);
 
-// 模擬價格上漲 5% 後手動平倉 1 張
 const entryP = eng6.state.dayLongs.shipping.avgPrice;
 eng6.state.prices.shipping = Number((entryP * 1.05).toFixed(1));
 assert.ok(eng6.getDayLongUnrealizedPnL() > 0, '上漲 5% 後當沖多單浮盈應為正');
@@ -255,7 +263,6 @@ assert.equal(dlSellHalf.ok, true, '應成功手動平倉 1 張當沖多單');
 assert.ok(dlSellHalf.realized > 0, '上漲 5% 平倉應有正實現損益');
 assert.equal(eng6.state.dayLongs.shipping.shares, 1000, '應尚餘 1 張未平當沖多單');
 
-// 收盤時驗證剩餘 1 張自動強制沖銷
 eng6.skipToMarketClose();
 assert.equal(eng6.state.dayLongs.shipping, undefined, '13:30 收盤應自動強制平倉所有當沖多單');
 assert.equal(eng6.state.lastDayDebrief.autoClosedDayLongs.length, 1, '盤後明細應記載當沖多單強制沖銷');
@@ -265,18 +272,16 @@ console.log('✅ 10. 當沖做多（建倉、即時淨值計算、手動沖銷�
 const eng7 = new TwStockGameEngine(dataLib);
 eng7.createNewGame();
 eng7.startTradingDay();
-eng7.borrowFromBank(1000000); // 負債 100 萬，現金 200 萬
-const buyLoanStock = eng7.buyStock('shipping', 5000); // 借款期間買入 5 張
+eng7.borrowFromBank(1000000);
+const buyLoanStock = eng7.buyStock('shipping', 5000);
 assert.equal(buyLoanStock.ok, true);
 assert.equal(eng7.state.holdings.shipping.loanShares, 5000, '借款期間買進之持股應標記為借貸部位');
 const loanBuyPrice = eng7.state.holdings.shipping.loanAvgCost;
 
-// 先跌 12%（未達 15%）→ 不得強制平倉
 eng7.state.currentIntraday.series.shipping.prices[2] = Number((loanBuyPrice * 0.88).toFixed(2));
 eng7.stepMinutes(2);
 assert.equal(eng7.state.holdings.shipping.shares, 5000, '僅跌 12% 尚未達 15%，不應觸發強制平倉');
 
-// 再跌至 -16%（達 15% 以上）→ 必須立即強制平倉並優先清償借款！
 const debtBeforeLiq = eng7.state.debt;
 eng7.state.currentIntraday.series.shipping.prices[3] = Number((loanBuyPrice * 0.84).toFixed(2));
 eng7.stepMinutes(1);
@@ -285,7 +290,6 @@ assert.ok(eng7.state.debt < debtBeforeLiq, '強制平倉所得應優先償還銀
 assert.equal(eng7.state.todayForcedLiquidations.length, 1, '應記錄今日強制平倉明細');
 assert.equal(eng7.state.tradeLog[0].side, 'force_liq', '成交紀錄應標註 force_liq');
 
-// 驗證還清全部借款後，買進之個股不再受 -15% 強平限制
 eng7.repayBank(eng7.state.debt);
 assert.equal(eng7.state.debt, 0);
 const buyDebtFree = eng7.buyStock('food', 1000);
@@ -312,21 +316,24 @@ assert.equal(eng8Restored.state.conditionalOrders.length, 1, '條件單應完整
 assert.equal(eng8Restored.state.prices.food, eng8.state.prices.food, '當下個股價位應與退出前完全一致');
 console.log('✅ 12. 盤中自動存檔與無縫續玩（原分鐘、持股、條件單、當日走勢完整還原）驗證通過');
 
-// 13. 驗證階段性未實現浮虧（未賣出、未達 -15% 強制平倉前）不會強制破產；真正賣出或強平實現虧損才破產
+// 13. 驗證階段性未實現浮虧（未賣出、未達 -15% 強制平倉前）不會強制破產；真正賣出實現虧損才破產
 const eng9 = new TwStockGameEngine(dataLib);
 eng9.createNewGame();
 eng9.startTradingDay();
-eng9.borrowFromBank(12000000); // 借 1,200 萬（總現金 1,300 萬）
+// 模擬銀行 10 倍寬鬆政策下高槓桿進場
+eng9.state.bankPolicy.capMult = 10;
+assert.equal(eng9.borrowFromBank(9500000).ok, true, '10 倍授信事件期間應可借入 950 萬');
 const pSemi = eng9.state.prices.semi;
-const buyShares9 = Math.floor(12500000 / (pSemi * 1.002) / 1000) * 1000;
+const buyShares9 = Math.floor(10000000 / (pSemi * 1.002) / 1000) * 1000;
 const buyRes9 = eng9.buyStock('semi', buyShares9);
 assert.equal(buyRes9.ok, true);
 const entryCost9 = eng9.state.holdings.semi.loanAvgCost;
 
-// 股價跌 11%（帳面總淨資產已轉負，但尚未賣出也未達 -15% 強平線）→ 絕不得破產！
-const drop11Price = Number((entryCost9 * 0.89).toFixed(2));
+const drop12Price = Number((entryCost9 * 0.88).toFixed(2));
+// 模擬跨日累積 -12%（非當日跌停鎖死），確認未實現浮虧不破產、實際賣出才破產
+eng9.state.currentDayPlan.stocks.semi.limits.down = Number((drop12Price * 0.92).toFixed(2));
 for (let m = 1; m <= 10; m++) {
-  eng9.state.currentIntraday.series.semi.prices[m] = drop11Price;
+  eng9.state.currentIntraday.series.semi.prices[m] = drop12Price;
 }
 const step9 = eng9.stepMinutes(5);
 assert.equal(step9.bankrupt, false, '階段性帳面浮虧為負但未賣出／未強平時，不可強制破產');
@@ -334,7 +341,6 @@ assert.equal(eng9.state.status, 'trading', '帳戶應維持正常交易狀態');
 assert.ok(eng9.getNetAssets() < 0, '帳面總淨資產確實已轉負');
 assert.ok(eng9.getRealizedNetAssets() > 0, '已實現淨資產尚未實現虧損，應仍大於 0');
 
-// 玩家主動賣出實現虧損後 → 已實現淨資產轉負，此時才觸發破產！
 const sell9 = eng9.sellStock('semi', buyShares9);
 assert.equal(sell9.ok, true);
 assert.equal(eng9.state.status, 'bankrupt', '實際賣出實現虧損使已實現淨資產 ≤ 0 時，才應觸發破產');
@@ -357,7 +363,7 @@ assert.equal(sellAct10.realized, hv10.pnl, '現股持股顯示損益必須與實
 assert.equal(eng10.getNetAssets(), netBeforeSell, '賣出前後總淨資產應完全一致無落差');
 console.log('✅ 14. 現股持股淨值／損益（含手續費與交易稅）與賣出金額完全一致驗證通過');
 
-// 15. 驗證跨季與跨年度銜接：嚴格以前一季／前一年收盤點數與個股收盤價為基礎，僅複製歷史漲跌比例（零跳空斷層、零負向漂移、不出現單年 15000 崩到 5000）
+// 15. 驗證跨季與跨年度銜接：以前一季／前一年收盤點數為基準僅複製漲跌比例（零跳空斷層、無單年 15000→5000 崩斷）
 const eng11 = new TwStockGameEngine(dataLib);
 eng11.createNewGame();
 let maxTransJump = 0;
@@ -368,7 +374,6 @@ for (let y = 1; y <= 3; y++) {
   const qScheds = eng11.state.yearSchedule.quarters;
   assert.equal(qScheds[0].startTaiex, yStartTaiex, `第 ${y} 年 Q1 必須精準承接前一年收盤點數`);
 
-  // 檢查同一年 Q1→Q2→Q3→Q4 逐季收盤點數與個股收盤價完全無縫銜接
   for (let qi = 0; qi < qScheds.length; qi++) {
     const qs = qScheds[qi];
     const hq = qs.historicalQuarter;
@@ -382,7 +387,7 @@ for (let y = 1; y <= 3; y++) {
         assert.equal(
           qs.days[0].stocks[s.id].prevClose,
           qScheds[qi - 1].endPrices[s.id],
-          `相鄰季度個股 ${s.id} 收盤價必須完全銜接`
+          `相鄰季度標的 ${s.id} 收盤價必須完全銜接`
         );
       });
     }
@@ -399,18 +404,214 @@ for (let y = 1; y <= 3; y++) {
 
   const yEndTaiex = eng11.state.taiex;
   const yEndPrices = { ...eng11.state.prices };
-  assert.ok(yEndTaiex / yStartTaiex > 0.62, `單年大盤不應出現不合理腰斬暴跌: ${yStartTaiex} -> ${yEndTaiex}`);
+  assert.ok(yEndTaiex / yStartTaiex > 0.55, `單年大盤不應出現跨年銜接斷層: ${yStartTaiex} -> ${yEndTaiex}`);
 
   if (eng11.state.status === 'annual_settlement') {
     eng11.continueToNextYear();
     assert.equal(eng11.state.taiex, yEndTaiex, '跨年開盤前大盤點數必須精準承接前一年收盤點數');
     assert.equal(eng11.state.taiexPrevClose, yEndTaiex, '跨年首日昨收點數必須等於前一年收盤點數');
     dataLib.TW_STOCKS_BASE.forEach((s) => {
-      assert.equal(eng11.state.prices[s.id], yEndPrices[s.id], `跨年個股 ${s.id} 必須承接前一年收盤價`);
+      assert.equal(eng11.state.prices[s.id], yEndPrices[s.id], `跨年標的 ${s.id} 必須承接前一年收盤價`);
     });
   }
 }
 assert.ok(maxTransJump <= 0.10, `單日最大波動不應超過台股 ±10% 漲跌停: ${(maxTransJump * 100).toFixed(2)}%`);
-console.log(`✅ 15. 跨季與跨年無縫銜接（僅複製漲跌比例、最大季偏差 ${(maxDriftAcrossQuarters * 100).toFixed(2)}%、最大單日變動 ${(maxTransJump * 100).toFixed(2)}%、3 年最低點 ${Math.round(minMultiYearTaiex)}）驗證通過`);
+console.log(`✅ 15. 跨季與跨年無縫銜接（最大季偏差 ${(maxDriftAcrossQuarters * 100).toFixed(2)}%、最大單日變動 ${(maxTransJump * 100).toFixed(2)}%、3 年最低點 ${Math.round(minMultiYearTaiex)}）驗證通過`);
 
-console.log('🎉 所有核心規則與數學測試（15/15）全數通過！');
+// 16. 驗證銀行隨機政策（10x／2x 額度、降息 1.5%／升息 5.5%）及其利率直接反映到股市與美債
+const eng12 = new TwStockGameEngine(dataLib);
+eng12.createNewGame();
+const baseSemiRet = eng12.state.currentDayPlan.stocks.semi.actualRet;
+const baseBondRet = eng12.state.currentDayPlan.stocks.ustbond.actualRet;
+
+// 觸發降息政策（1.5%）→ 應同步推升股市與美債
+const rateCutEv = dataLib.BANK_POLICY_EVENTS.find((e) => e.code === 'rate_cut');
+eng12.state.bankPolicy = { ...rateCutEv, daysLeft: 20, biasDaysLeft: 10 };
+eng12._prepareCurrentDay();
+const cutSemiRet = eng12.state.currentDayPlan.stocks.semi.actualRet;
+const cutBondRet = eng12.state.currentDayPlan.stocks.ustbond.actualRet;
+assert.equal(eng12.getCurrentLoanRate(), 0.015, '降息事件應將季利率調降至 1.5%');
+assert.ok(cutSemiRet >= baseSemiRet, '降息事件應正向反映至台股報酬');
+assert.ok(cutBondRet >= baseBondRet, '降息事件應正向反映至美債報酬');
+
+// 觸發升息政策（5.5%）→ 應同步壓抑股市與美債
+const rateHikeEv = dataLib.BANK_POLICY_EVENTS.find((e) => e.code === 'rate_hike');
+eng12.state.bankPolicy = { ...rateHikeEv, daysLeft: 20, biasDaysLeft: 10 };
+eng12._prepareCurrentDay();
+const hikeSemiRet = eng12.state.currentDayPlan.stocks.semi.actualRet;
+const hikeBondRet = eng12.state.currentDayPlan.stocks.ustbond.actualRet;
+assert.equal(eng12.getCurrentLoanRate(), 0.055, '升息事件應將季利率調升至 5.5%');
+assert.ok(hikeSemiRet < cutSemiRet, '升息事件下的股市預期報酬必須低於降息事件');
+assert.ok(hikeBondRet < cutBondRet, '升息事件下的美債預期報酬必須低於降息事件');
+
+// 觸發信用緊縮（2x）→ 200萬以上借款被拒
+const tightEv = dataLib.BANK_POLICY_EVENTS.find((e) => e.code === 'credit_tight_2x');
+eng12.state.bankPolicy = { ...tightEv, daysLeft: 18, biasDaysLeft: 8 };
+assert.equal(eng12.borrowFromBank(2500000).ok, false, '2x 緊縮期間借 250 萬應遭拒');
+assert.equal(eng12.borrowFromBank(1800000).ok, true, '2x 緊縮期間借 180 萬應成功');
+console.log('✅ 16. 銀行 10x／2x 與降息／升息事件及利率反映至股市／美債驗證通過');
+
+// 17. 驗證券商僅受理整張借券（零股必拒）與券商放寬／收緊借券政策
+const eng13 = new TwStockGameEngine(dataLib);
+eng13.createNewGame();
+assert.equal(eng13.borrowSharesFromBroker('semi', 100).ok, false, '券商不可受理 100 股零股借券');
+assert.equal(eng13.borrowSharesFromBroker('semi', 1500).ok, false, '券商不可受理非整張（1500 股）借券');
+assert.equal(eng13.borrowSharesFromBroker('semi', 1000).ok, true, '券商應受理整張（1000 股）借券');
+eng13.returnUnusedBorrowedShares('semi', 1000);
+
+// 收緊借券（1.2x, 1.8x 費）vs 放寬借券（6x, 0.5x 費）
+const tightBroker = dataLib.BROKER_POLICY_EVENTS.find((e) => e.code === 'tight');
+eng13.state.brokerPolicy = { ...tightBroker, daysLeft: 18 };
+assert.equal(eng13.getCurrentBrokerCapMult(), 1.2);
+const tooMuchTight = eng13.borrowSharesFromBroker('semi', 5000); // ~300萬 > 120萬
+assert.equal(tooMuchTight.ok, false, '券商收緊至 1.2x 時借 300 萬市值券應遭拒');
+
+const looseBroker = dataLib.BROKER_POLICY_EVENTS.find((e) => e.code === 'loose');
+eng13.state.brokerPolicy = { ...looseBroker, daysLeft: 18 };
+assert.equal(eng13.getCurrentBrokerCapMult(), 6.0);
+const cashBeforeLoose = eng13.state.cash;
+assert.equal(eng13.borrowSharesFromBroker('semi', 5000).ok, true, '券商放寬至 6x 時借 5 張台晶半導體應成功');
+assert.ok(cashBeforeLoose - eng13.state.cash < Math.round(eng13.state.prices.semi * 5000 * 0.0005), '放寬政策期間借券手續費應打 5 折');
+console.log('✅ 17. 券商僅受理整張借券（拒零股）與放寬／收緊政策驗證通過');
+
+// 18. 驗證每日 ±10% 漲跌停動態鎖交易（漲停鎖死禁買、跌停鎖死禁賣、條件單暫緩、大單敲開、五檔對應鎖死）
+const eng14 = new TwStockGameEngine(dataLib);
+eng14.createNewGame();
+eng14.startTradingDay();
+assert.equal(eng14.buyStock('food', 2000).ok, true);
+
+// 強制模擬漲停鎖死（排隊 2 張）
+const foodLimits = eng14.state.currentDayPlan.stocks.food.limits;
+eng14.state.prices.food = foodLimits.up;
+eng14.state.limitLockState.food = 'up_locked';
+eng14.state.limitLockVolume.food = 2;
+
+assert.equal(eng14.buyStock('food', 1000).ok, false, '漲停鎖死時應禁止買進');
+assert.equal(eng14.dayTradeLongBuy('food', 1000).ok, false, '漲停鎖死時應禁止當沖做多');
+const obUp = buildOrderBook(foodLimits.up, eng14.state.prevCloses.food, 5000, 'up_locked', 2);
+assert.equal(obUp.asks.length, 0, '漲停鎖死五檔應無委賣單');
+assert.equal(obUp.bids[0].lots, 2, '漲停鎖死五檔買一應顯示排隊張數');
+
+// 掛條件買單不應在漲停鎖死時消失
+eng14.addConditionalOrder('food', 'buy', 'gte', foodLimits.up, 1000);
+eng14._checkAndExecuteConditionalOrders(1);
+assert.equal(eng14.state.conditionalOrders.length, 1, '漲停鎖死時條件買單應暫緩保留而非刪除');
+
+// 賣出 2 張應敲開 2 張排隊買盤並恢復交易
+assert.equal(eng14.sellStock('food', 2000).ok, true, '漲停鎖死時應允許賣出持股');
+assert.equal(eng14.state.limitLockState.food, null, '大額賣單消化委買排隊張數後應敲開漲停鎖死');
+
+// 強制模擬跌停鎖死
+assert.equal(eng14.buyStock('food', 2000).ok, true);
+eng14.state.prices.food = foodLimits.down;
+eng14.state.limitLockState.food = 'down_locked';
+eng14.state.limitLockVolume.food = 1;
+assert.equal(eng14.sellStock('food', 1000).ok, false, '跌停鎖死時應禁止賣出');
+assert.equal(eng14.dayTradeShortSell('food', 1000).ok, false, '跌停鎖死時應禁止當沖放空');
+const obDown = buildOrderBook(foodLimits.down, eng14.state.prevCloses.food, 5000, 'down_locked', 1);
+assert.equal(obDown.bids.length, 0, '跌停鎖死五檔應無委買單');
+assert.equal(eng14.buyStock('food', 1000).ok, true, '跌停鎖死時應允許買進並敲開跌停');
+assert.equal(eng14.state.limitLockState.food, null, '大額買單消化委賣後應敲開跌停鎖死');
+console.log('✅ 18. 每日 ±10% 漲跌停動態鎖交易、五檔鎖死顯示、條件單暫緩與反向大單敲開驗證通過');
+
+// 19. 驗證新增資產（寶島權值 ETF 0.1% 稅、黃金 0.1% 稅、美債 0% 免稅）與 1 元不差損益對齊
+const eng15 = new TwStockGameEngine(dataLib);
+eng15.createNewGame();
+eng15.startTradingDay();
+const etfStock = dataLib.TW_STOCKS_BASE.find((s) => s.id === 'etf_tw');
+const goldStock = dataLib.TW_STOCKS_BASE.find((s) => s.id === 'gold');
+const bondStock = dataLib.TW_STOCKS_BASE.find((s) => s.id === 'ustbond');
+assert.equal(getAssetSellTaxRate(etfStock, false), 0.001, '指數 ETF 交易稅應為 0.1%');
+assert.equal(getAssetSellTaxRate(goldStock, false), 0.001, '黃金交易稅應為 0.1%');
+assert.equal(getAssetSellTaxRate(bondStock, false), 0.0, '美債應免交易稅 (0%)');
+
+for (const aid of ['etf_tw', 'gold', 'ustbond']) {
+  assert.equal(eng15.buyStock(aid, 1000).ok, true, `應可正常買進 ${aid}`);
+  const hv = eng15.getHoldingValuation(aid);
+  const sp = eng15.calculateSellPreview(aid, 1000);
+  assert.equal(hv.netProceeds, sp.netProceeds, `${aid} 持股淨值與賣出預估必 1 元不差`);
+  assert.equal(hv.pnl, sp.estPnL, `${aid} 持股損益與賣出預估必 1 元不差`);
+  const sr = eng15.sellStock(aid, 1000);
+  assert.equal(sr.ok, true);
+  assert.equal(sr.realized, hv.pnl, `${aid} 實賣損益與顯示必 1 元不差`);
+}
+console.log('✅ 19. 指數 ETF (0.1%)、黃金 (0.1%)、美債 (0%) 交易稅率與損益 1 元不差驗證通過');
+
+// 20. 驗證獨立房地產 NPC：成屋收租、預售屋 20% 自備款槓桿、房價指數與獨立房市事件、交屋結算
+const eng16 = new TwStockGameEngine(dataLib);
+eng16.createNewGame();
+eng16.borrowFromBank(4500000); // 總現金 550 萬
+// 買一戶成屋（380 萬 + 1.5% = 385.7 萬）與一戶預售屋（680 萬 × 20% = 136 萬）
+const buyExist = eng16.buyRealEstate('re_studio');
+const buyPre = eng16.buyRealEstate('re_presale_metro');
+assert.equal(buyExist.ok, true, '應成功購入成屋');
+assert.equal(buyPre.ok, true, '應成功以 20% 自備款簽約預售屋');
+assert.equal(eng16.state.realEstateOwned.length, 2);
+
+// 注入利多房市事件並推進 20 天（月底）驗證房價上升與成屋房租自動入帳
+const boomEv = dataLib.REAL_ESTATE_EVENTS.find((e) => e.code === 'tech_fab_boom');
+eng16.state.housingEvent = { ...boomEv, daysLeft: 25 };
+const preHpi = eng16.state.housePriceIndex;
+for (let d = 0; d < 20; d++) {
+  eng16.workPoliceSingleDay();
+}
+assert.ok(eng16.state.totalRentIncome > 0, '月底成屋應自動發放房租收益');
+assert.ok(eng16.state.housePriceIndex > preHpi, '科技設廠房市利多事件應推升全台房價指數');
+
+// 驗證成屋售出實收與估值 1 元不差
+const existProp = eng16.state.realEstateOwned.find((p) => p.type === 'existing');
+const existVal = eng16.getRealEstatePropertyValuation(existProp);
+const sellExist = eng16.sellRealEstate(existProp.uid);
+assert.equal(sellExist.ok, true);
+assert.equal(sellExist.netValue, existVal.netValue, '成屋售出實收與估值應 1 元不差');
+
+// 再推進 20 天（滿 40 天）驗證預售屋自動完工交屋結算
+for (let d = 0; d < 20; d++) {
+  eng16.workPoliceSingleDay();
+}
+assert.equal(eng16.state.realEstateOwned.length, 0, '預售屋滿 40 交易日應自動完工交屋結算清空');
+console.log(`✅ 20. 獨立房地產 NPC（成屋月租 ${eng16.state.totalRentIncome}、房價指數 ${eng16.state.housePriceIndex}、預售屋 20% 自備與交屋結算）驗證通過`);
+
+// 21. 驗證韭留美模式：借錢／借券無上限、前期養肥高真消息、成熟轉收割期後極高假消息＋買就跌＆賣／空就漲
+const eng17 = new TwStockGameEngine(dataLib);
+eng17.createNewGame({ mode: 'leek' });
+assert.equal(eng17.state.gameMode, 'leek');
+assert.equal(eng17.isUnlimitedMode(), true);
+assert.equal(eng17.state.leekState.phase, 'fatten');
+assert.equal(eng17.borrowFromBank(50000000).ok, true, '韭留美模式銀行借錢應無上限');
+assert.equal(eng17.borrowSharesFromBroker('semi', 50000).ok, true, '韭留美模式券商借券應無上限');
+
+// 養肥期推進至 40 天（因已背負 > 200 萬負債，於第 40 天達成熟條件靜默切入收割期）
+eng17.returnUnusedBorrowedShares('semi', 50000);
+eng17.repayBank(47000000); // 保留 300 萬負債以觸發成熟條件但不致季底破產
+for (let d = 0; d < 40; d++) {
+  eng17.workPoliceSingleDay();
+}
+assert.equal(eng17.state.leekState.phase, 'harvest', '韭留美模式累積槓桿並達 40 日後應靜默進入收割期');
+
+// 驗證收割期：買進後盤中後續走勢急殺大跌 + 寫入未來數日下跌陷阱
+eng17.advanceToNextDay();
+eng17.startTradingDay();
+const preBuyPrice = eng17.state.prices.semi;
+assert.equal(eng17.buyStock('semi', 1000).ok, true);
+eng17.stepMinutes(25);
+assert.ok(eng17.state.prices.semi < preBuyPrice * 0.98, '收割期買進後股價應迅速反轉大跌');
+assert.equal(eng17.state.leekState.stockTraps.semi.dir, -1, '收割期買進應寫入多日向下陷阱');
+
+// 驗證收割期：賣出／放空後盤中後續走勢急拉大漲（軋空）+ 寫入未來數日上漲陷阱
+const preShortPrice = eng17.state.prices.shipping;
+assert.equal(eng17.dayTradeShortSell('shipping', 1000).ok, true);
+eng17.stepMinutes(25);
+assert.ok(eng17.state.prices.shipping > preShortPrice * 1.02, '收割期放空／賣出後股價應迅速急拉大漲');
+assert.equal(eng17.state.leekState.stockTraps.shipping.dir, 1, '收割期賣出／放空應寫入多日向上陷阱');
+
+// 驗證收割期小道消息極高假消息率（採樣 50 次）
+let harvestFalseCount = 0;
+for (let i = 0; i < 50; i++) {
+  const r = eng17._getRumorTrueProb();
+  if (Math.random() >= r) harvestFalseCount++;
+}
+assert.ok(eng17._getRumorTrueProb() <= 0.05 && harvestFalseCount >= 40, '收割期小道消息應幾乎全為假消息');
+console.log(`✅ 21. 韭留美模式（無限借錢借券、前期養肥、靜默收割：假消息率 ${((1 - eng17._getRumorTrueProb()) * 100).toFixed(0)}%、買就跌／賣空就漲）驗證通過`);
+
+console.log('🎉 所有核心規則與改版功能測試（21/21）全數通過！');

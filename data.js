@@ -159,13 +159,104 @@ const TW_STOCKS_BASE = [
     baseVol: 0.027,
     dayTradeAffinity: 0.52,
   },
+  // ---- 新增多元配置標的：指數型 ETF、黃金、美債（weight: 0，不扭曲加權指數，並套用真實對應交易稅） ----
+  {
+    id: 'etf_tw',
+    code: '0058',
+    name: '寶島權值ETF',
+    sector: '指數ETF',
+    assetType: 'etf',
+    sellTaxRate: 0.001,
+    dayTradeTaxRate: 0.001,
+    basePrice: 148.0,
+    weight: 0,
+    beta: 1.00,
+    baseVol: 0.008,
+    dayTradeAffinity: 0.08,
+  },
+  {
+    id: 'gold',
+    code: 'AU99',
+    name: '國際黃金現貨',
+    sector: '黃金',
+    assetType: 'gold',
+    sellTaxRate: 0.001,
+    dayTradeTaxRate: 0.001,
+    basePrice: 245.0,
+    weight: 0,
+    beta: -0.25,
+    baseVol: 0.014,
+    dayTradeAffinity: 0.12,
+  },
+  {
+    id: 'ustbond',
+    code: 'US20',
+    name: '美國20年公債',
+    sector: '美債',
+    assetType: 'bond',
+    sellTaxRate: 0.0,
+    dayTradeTaxRate: 0.0,
+    basePrice: 32.5,
+    weight: 0,
+    beta: -0.32,
+    baseVol: 0.013,
+    dayTradeAffinity: 0.06,
+  },
 ];
 
-// 24 個真實台股歷史季走勢資料庫（遊戲中隨機打亂抽取，玩家不知道年份，年終結算揭曉！）
+// 27 個真實台股歷史季走勢資料庫（15 多頭／穩健 vs 12 空頭／修正／震盪；遊戲中隨機打亂抽取）
 // 嚴格以前一季／前一年收盤點數為基準，僅複製各歷史季度的「漲跌比例」與族群強弱結構，絕不直接套用歷史絕對點數
 // monthlyMarket: 三個月各自的大盤報酬率近似值（組合起來 ≈ targetQuarterReturn）
 // stockAlpha: 個股相對於大盤 beta 調整後的超額報酬（反映真實年份該代表公司表現）
 const HISTORICAL_QUARTERS = [
+  {
+    id: '2002_Q3',
+    year: 2002,
+    quarterLabel: '2002 Q3',
+    eraTitle: '美股會計風暴與科技股二度探底',
+    summary: '國際企業財報醜聞連環引爆，科技庫存去化緩慢，電子與金融同步承壓，大盤單季重挫逾一成八。',
+    monthlyMarket: [-0.040, -0.034, -0.120],
+    volatility: 1.36,
+    regime: 'bear',
+    stockAlpha: {
+      shipping: -0.06, biotech: 0.08, plastics: -0.04, semi: -0.10,
+      gaming: 0.06, pc3c: -0.11, green: -0.05, steel: -0.06,
+      food: 0.14, finance: -0.09, construction: -0.10, cloud: -0.02,
+    },
+    macroTone: '國際財報信任危機擴散，外資保守減碼電子權值股',
+  },
+  {
+    id: '2004_Q2',
+    year: 2004,
+    quarterLabel: '2004 Q2',
+    eraTitle: '總經緊縮預期與區域變數急殺季',
+    summary: '亞洲宏觀調控與油價走揚衝擊市場信心，原物料與營建族群大幅回吐，台股連三個月走弱。',
+    monthlyMarket: [-0.062, -0.023, -0.023],
+    volatility: 1.24,
+    regime: 'bear',
+    stockAlpha: {
+      shipping: -0.10, biotech: 0.04, plastics: -0.12, semi: -0.04,
+      gaming: 0.05, pc3c: -0.06, green: -0.03, steel: -0.14,
+      food: 0.10, finance: -0.05, construction: -0.13, cloud: 0.03,
+    },
+    macroTone: '區域緊縮與原物料成本變數升溫，市場追價力道明顯縮手',
+  },
+  {
+    id: '2008_Q2',
+    year: 2008,
+    quarterLabel: '2008 Q2',
+    eraTitle: '高油價通膨與高檔反轉急跌季',
+    summary: '國際油價飆升引發停滯性通膨憂慮，高檔利多出盡後 6 月賣壓傾巢而出，全市場明顯修正。',
+    monthlyMarket: [0.041, -0.034, -0.127],
+    volatility: 1.34,
+    regime: 'bear',
+    stockAlpha: {
+      shipping: -0.12, biotech: 0.07, plastics: -0.09, semi: -0.05,
+      gaming: 0.08, pc3c: -0.08, green: 0.02, steel: -0.10,
+      food: 0.12, finance: -0.11, construction: -0.15, cloud: 0.04,
+    },
+    macroTone: '原物料通膨壓縮企業毛利，法人於高檔轉趨保守調節',
+  },
   {
     id: '2008_Q3',
     year: 2008,
@@ -828,6 +919,225 @@ function getInvestorRank(returnPct, alphaPct, policeIncomeTotal, tradesCount = 0
   return { grade: 'D', title: '慘遭收割的韭菜', desc: '被早報話術、假消息與隔日沖反覆教育，明年切記看清籌碼再進場！' };
 }
 
+// ============================================================================
+// NPC 銀行與券商隨機政策事件（影響融資額度、季利率、股市／美債／黃金／房市走勢與借券額度）
+// ============================================================================
+const BANK_POLICY_EVENTS = [
+  {
+    code: 'credit_loose_10x',
+    label: '信貸大寬鬆（額度 10x）',
+    banner: '🏦 銀行政策快訊：富貴商銀放寬授信額度至總淨資產 10 倍，資金動能大開！',
+    capMult: 10,
+    rate: 0.03,
+    stockDailyBias: 0.0014,
+    bondDailyBias: 0.0004,
+    goldDailyBias: 0.0005,
+    houseDailyBias: 0.0012,
+    minDays: 18,
+    maxDays: 32,
+    tone: 'up',
+  },
+  {
+    code: 'rate_cut',
+    label: '央行降息（季息 1.5%）',
+    banner: '📉 央行降息快訊：銀行借款季利率驟降至 1.5%！低利資金同步激勵股市、美債、黃金與房市走揚！',
+    capMult: 5,
+    rate: 0.015,
+    stockDailyBias: 0.0036,
+    bondDailyBias: 0.0072,
+    goldDailyBias: 0.0026,
+    houseDailyBias: 0.0028,
+    minDays: 22,
+    maxDays: 38,
+    tone: 'up',
+  },
+  {
+    code: 'credit_tight_2x',
+    label: '信用緊縮（額度 2x）',
+    banner: '🔒 銀行政策快訊：金管風控趨嚴，富貴商銀收緊融資額度至總淨資產 2 倍！',
+    capMult: 2,
+    rate: 0.03,
+    stockDailyBias: -0.0014,
+    bondDailyBias: 0.0006,
+    goldDailyBias: 0.0005,
+    houseDailyBias: -0.0012,
+    minDays: 16,
+    maxDays: 28,
+    tone: 'down',
+  },
+  {
+    code: 'rate_hike',
+    label: '央行升息（季息 5.5%）',
+    banner: '📈 央行升息快訊：銀行借款季利率調升至 5.5%！高利率同步對股市估值、美債與房市形成壓力！',
+    capMult: 5,
+    rate: 0.055,
+    stockDailyBias: -0.0036,
+    bondDailyBias: -0.0072,
+    goldDailyBias: -0.0012,
+    houseDailyBias: -0.0026,
+    minDays: 22,
+    maxDays: 38,
+    tone: 'down',
+  },
+];
+
+const BROKER_POLICY_EVENTS = [
+  {
+    code: 'loose',
+    label: '券源充裕（額度 6x・費減半）',
+    banner: '📊 券商快訊：大發證券機構券源大增，放寬借券與當沖額度至 6 倍、借券費限時 5 折！',
+    capMult: 6.0,
+    feeMult: 0.5,
+    minDays: 18,
+    maxDays: 30,
+    tone: 'up',
+  },
+  {
+    code: 'tight',
+    label: '軋空戒備（額度 1.2x・費調高）',
+    banner: '📊 券商快訊：市場融券回補吃緊，大發證券收緊借券額度至 1.2 倍並調升借券費率！',
+    capMult: 1.2,
+    feeMult: 1.8,
+    minDays: 16,
+    maxDays: 26,
+    tone: 'warn',
+  },
+];
+
+// ============================================================================
+// 獨立 NPC「房地產（富邸地產）」物件目錄與獨立房市事件
+// ============================================================================
+const REAL_ESTATE_CATALOG = [
+  {
+    id: 're_studio',
+    name: '捷運站旁精品套房',
+    area: '市中心蛋黃區',
+    type: 'existing', // 'existing' 成屋 | 'presale' 預售屋
+    basePrice: 3800000,
+    downPaymentRatio: 1.0,
+    monthlyRentRate: 0.0024, // 每月（20 交易日）租金收益率
+    hpiSensitivity: 0.85,
+    eventSensitivity: 0.70,
+    deliveryDays: 0,
+    desc: '交通便利、租客穩定，每月固定收取房租現金流，適合防禦配置。',
+  },
+  {
+    id: 're_3br',
+    name: '重劃區三房平面車位',
+    area: '明星重劃區',
+    type: 'existing',
+    basePrice: 9600000,
+    downPaymentRatio: 1.0,
+    monthlyRentRate: 0.0021,
+    hpiSensitivity: 1.08,
+    eventSensitivity: 1.05,
+    deliveryDays: 0,
+    desc: '自住剛需主力產品，受降息與學區／建設利多帶動明顯，兼具收租與增值。',
+  },
+  {
+    id: 're_luxury',
+    name: '高樓層景觀指標豪宅',
+    area: '核心豪宅特區',
+    type: 'existing',
+    basePrice: 25000000,
+    downPaymentRatio: 1.0,
+    monthlyRentRate: 0.0018,
+    hpiSensitivity: 1.22,
+    eventSensitivity: 1.30,
+    deliveryDays: 0,
+    desc: '高資產族群首選地標，景氣熱絡時漲幅亮眼，但對央行打房管制高度敏感。',
+  },
+  {
+    id: 're_presale_metro',
+    name: '捷運延伸線・首購預售屋',
+    area: '新興捷運重劃區',
+    type: 'presale',
+    basePrice: 6800000,
+    downPaymentRatio: 0.20, // 20% 簽約自備款（5 倍槓桿！）
+    monthlyRentRate: 0,
+    hpiSensitivity: 1.28,
+    eventSensitivity: 1.35,
+    deliveryDays: 40, // 2 個月交屋自動結算，期間可隨時換約轉售
+    desc: '僅需 20% 自備款進場（5 倍房產槓桿），漲跌額外參考房價指數與房市事件；40 日完工結算或隨時換約轉售。',
+  },
+  {
+    id: 're_presale_tech',
+    name: '科學園區・AI 宅預售案',
+    area: '科技走廊重劃區',
+    type: 'presale',
+    basePrice: 12800000,
+    downPaymentRatio: 0.20, // 20% 自備款
+    monthlyRentRate: 0,
+    hpiSensitivity: 1.48,
+    eventSensitivity: 1.65,
+    deliveryDays: 60, // 1 季完工結算，期間可隨時換約轉售
+    desc: '鎖定科技新貴買盤之高彈性預售屋，20% 自備款放大盈虧；科技設廠大漲、打房或建商雜音則劇烈回檔！',
+  },
+];
+
+const REAL_ESTATE_EVENTS = [
+  {
+    code: 'tech_fab_boom',
+    title: '🏗️ 科技巨頭宣布於重劃區設廠擴編',
+    desc: '科技走廊與預售案詢問度爆棚，區域房價指數與預售開價明顯走揚！',
+    dailyHpiBias: 0.0036,
+    presaleBonusBias: 0.0032,
+    minDays: 14,
+    maxDays: 24,
+    tone: 'up',
+  },
+  {
+    code: 'youth_mortgage',
+    title: '🏠 政府祭出青年首購優惠房貸方案',
+    desc: '低門檻房貸引爆首購買氣，成屋與小宅預售屋買盤全面升溫！',
+    dailyHpiBias: 0.0028,
+    presaleBonusBias: 0.0022,
+    minDays: 16,
+    maxDays: 28,
+    tone: 'up',
+  },
+  {
+    code: 'material_inflation',
+    title: '🧱 營建工資與建材成本連月上漲',
+    desc: '建商反映造價全面調漲預售底價，成屋跟進補漲。',
+    dailyHpiBias: 0.0022,
+    presaleBonusBias: 0.0028,
+    minDays: 12,
+    maxDays: 22,
+    tone: 'up',
+  },
+  {
+    code: 'credit_control',
+    title: '🏛️ 央行突襲祭出新一波房市信用管制',
+    desc: '第二戶與豪宅貸款成數遭大幅緊縮，高總價物件與預售換約買氣急凍！',
+    dailyHpiBias: -0.0034,
+    presaleBonusBias: -0.0038,
+    minDays: 14,
+    maxDays: 26,
+    tone: 'down',
+  },
+  {
+    code: 'builder_rumor',
+    title: '⚠️ 市場傳出中小型建商資金鏈吃緊雜音',
+    desc: '買方對預售案交屋風險轉趨觀望，預售換約讓利幅度擴大。',
+    dailyHpiBias: -0.0022,
+    presaleBonusBias: -0.0042,
+    minDays: 12,
+    maxDays: 22,
+    tone: 'down',
+  },
+  {
+    code: 'housing_tax_audit',
+    title: '📉 囤房稅與房地合一稅查核趨嚴',
+    desc: '短線投資客獲利了結拋售，整體房價指數進入震盪盤整修正。',
+    dailyHpiBias: -0.0025,
+    presaleBonusBias: -0.0024,
+    minDays: 14,
+    maxDays: 24,
+    tone: 'down',
+  },
+];
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TW_STOCKS_BASE,
@@ -838,6 +1148,10 @@ if (typeof module !== 'undefined' && module.exports) {
     RUMOR_SOURCES,
     POLICE_VIGNETTES,
     DEFAULT_FRIEND_RECORDS,
+    BANK_POLICY_EVENTS,
+    BROKER_POLICY_EVENTS,
+    REAL_ESTATE_CATALOG,
+    REAL_ESTATE_EVENTS,
     getInvestorRank,
   };
 }

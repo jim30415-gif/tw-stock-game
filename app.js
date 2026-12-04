@@ -3737,6 +3737,12 @@
               : ''
           }
         </div>
+
+        <div class="pt-1 flex items-center justify-center gap-3 text-[11px] text-[var(--muted-foreground)]">
+          <a href="./privacy.html" target="_blank" rel="noopener noreferrer" class="hover:text-[var(--foreground)] underline-offset-2 hover:underline">隱私權政策</a>
+          <span>・</span>
+          <a href="./terms.html" target="_blank" rel="noopener noreferrer" class="hover:text-[var(--foreground)] underline-offset-2 hover:underline">服務條款</a>
+        </div>
       </div>`;
 
     $('btn-modal-close').addEventListener('click', () => {

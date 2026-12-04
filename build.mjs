@@ -117,5 +117,11 @@ const distDir = path.join(dir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
 fs.writeFileSync(path.join(distDir, 'index.html'), finalHtml, 'utf8');
 fs.writeFileSync(path.join(dir, 'index.html'), finalHtml, 'utf8');
+for (const staticPage of ['privacy.html', 'terms.html']) {
+  const srcPath = path.join(dir, staticPage);
+  if (fs.existsSync(srcPath)) {
+    fs.copyFileSync(srcPath, path.join(distDir, staticPage));
+  }
+}
 console.log(`Built standalone index.html & dist/index.html (${finalHtml.length} bytes)`);
 

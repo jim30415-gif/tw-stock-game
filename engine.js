@@ -1494,24 +1494,98 @@ class TwStockGameEngine {
     return Math.round(cost);
   }
 
-  // 房地產單一物件「立即賣出／換約實收淨值與損益」（已計售屋仲介費／預售換約費）
+  // 房地產單一持有批次「立即賣出／換約實收淨值與損益」（支援多戶合併 qty，已計售屋仲介費／預售換約費）
   getRealEstatePropertyValuation(prop) {
-    if (!prop) return { netValue: 0, costBasis: 0, pnl: 0, pnlPct: 0, fee: 0 };
+    if (!prop) return { qty: 0, netValue: 0, costBasis: 0, pnl: 0, pnlPct: 0, fee: 0 };
+    const qty = Math.max(1, Math.floor(Number(prop.qty) || 1));
+    const totalCur = Math.round((prop.currentPrice || 0) * qty);
+    const totalPur = Math.round((prop.purchasePrice || 0) * qty);
     if (prop.type === 'presale') {
-      const fee = Math.round(prop.currentPrice * RE_PRESALE_TRANSFER_FEE);
-      const rawNet = prop.downPayment + (prop.currentPrice - prop.purchasePrice) - fee;
+      const fee = Math.round(totalCur * RE_PRESALE_TRANSFER_FEE);
+      const rawNet = (prop.downPayment || 0) + (totalCur - totalPur) - fee;
       const netValue = Math.max(0, Math.round(rawNet));
-      const costBasis = Math.round(prop.downPayment);
+      const costBasis = Math.round(prop.downPayment || 0);
       const pnl = netValue - costBasis;
       const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
-      return { netValue, costBasis, pnl, pnlPct, fee };
+      return { qty, netValue, costBasis, pnl, pnlPct, fee };
     }
-    const fee = Math.round(prop.currentPrice * RE_SELL_FEE_RATE);
-    const netValue = Math.max(0, Math.round(prop.currentPrice - fee));
-    const costBasis = Math.round(prop.totalCost || prop.purchasePrice);
+    const fee = Math.round(totalCur * RE_SELL_FEE_RATE);
+    const netValue = Math.max(0, Math.round(totalCur - fee));
+    const costBasis = Math.round(prop.totalCost || totalPur);
     const pnl = netValue - costBasis;
     const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
-    return { netValue, costBasis, pnl, pnlPct, fee };
+    return { qty, netValue, costBasis, pnl, pnlPct, fee };
+  }
+
+  getTotalRealEstateUnits() {
+    return (this.state.realEstateOwned || []).reduce((acc, prop) => acc + Math.max(1, Math.floor(Number(prop.qty) || 1)), 0);
+  }
+
+  getMaxAffordableRealEstateUnits(catalogId) {
+    const catalog = this.data.REAL_ESTATE_CATALOG || [];
+    const item = catalog.find((x) => x.id === catalogId);
+    if (!item) return 0;
+    const currentPrice = (this.state.realEstatePrices || {})[item.id] || item.basePrice;
+    const isPresale = item.type === 'presale';
+    const unitCashOut = isPresale
+      ? Math.round(currentPrice * item.downPaymentRatio)
+      : currentPrice + Math.round(currentPrice * RE_BUY_FEE_RATE);
+    if (unitCashOut <= 0 || this.state.cash < unitCashOut) return 0;
+    return Math.floor(this.state.cash / unitCashOut);
+  }
+
+  // 將同標的（catalogId）持有房地產重疊合併為單一彙總列，方便批次查看與部分／全數出清
+  getGroupedRealEstateOwned() {
+    const owned = this.state.realEstateOwned || [];
+    const byId = new Map();
+    for (const prop of owned) {
+      const qty = Math.max(1, Math.floor(Number(prop.qty) || 1));
+      const val = this.getRealEstatePropertyValuation(prop);
+      const curP = (this.state.realEstatePrices || {})[prop.catalogId] || prop.currentPrice;
+      if (!byId.has(prop.catalogId)) {
+        byId.set(prop.catalogId, {
+          catalogId: prop.catalogId,
+          name: prop.name,
+          area: prop.area,
+          type: prop.type,
+          totalQty: 0,
+          purchaseNotional: 0,
+          currentPrice: curP,
+          totalCostBasis: 0,
+          totalNetValue: 0,
+          totalPnl: 0,
+          totalRentCollected: 0,
+          monthlyRentRate: prop.monthlyRentRate || 0,
+          minDeliveryDaysLeft: prop.type === 'presale' ? (prop.deliveryDaysLeft || 0) : 0,
+          maxDeliveryDaysLeft: prop.type === 'presale' ? (prop.deliveryDaysLeft || 0) : 0,
+          lots: [],
+        });
+      }
+      const g = byId.get(prop.catalogId);
+      g.totalQty += qty;
+      g.purchaseNotional += (prop.purchasePrice || 0) * qty;
+      g.currentPrice = curP;
+      g.totalCostBasis += val.costBasis;
+      g.totalNetValue += val.netValue;
+      g.totalPnl += val.pnl;
+      g.totalRentCollected += prop.totalRentCollected || 0;
+      if (prop.type === 'presale') {
+        const d = prop.deliveryDaysLeft || 0;
+        if (d < g.minDeliveryDaysLeft) g.minDeliveryDaysLeft = d;
+        if (d > g.maxDeliveryDaysLeft) g.maxDeliveryDaysLeft = d;
+      }
+      g.lots.push(prop);
+    }
+
+    const catalogOrder = (this.data.REAL_ESTATE_CATALOG || []).map((c) => c.id);
+    const groups = Array.from(byId.values()).map((g) => {
+      g.avgPurchasePrice = g.totalQty > 0 ? Math.round(g.purchaseNotional / g.totalQty) : g.currentPrice;
+      g.totalPnlPct = g.totalCostBasis > 0 ? (g.totalPnl / g.totalCostBasis) * 100 : 0;
+      g.estMonthlyRent = g.type === 'existing' ? Math.round(g.currentPrice * g.monthlyRentRate * g.totalQty) : 0;
+      return g;
+    });
+    groups.sort((a, b) => catalogOrder.indexOf(a.catalogId) - catalogOrder.indexOf(b.catalogId));
+    return groups;
   }
 
   getTotalRealEstateNetValue() {
@@ -2828,44 +2902,77 @@ class TwStockGameEngine {
 
   // ---------------- 獨立 NPC「房地產（富邸地產）」：成屋收租與預售屋槓桿交易 ----------------
 
-  buyRealEstate(catalogId) {
+  buyRealEstate(catalogId, count = 1) {
     if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
+    const qty = Math.floor(Number(count) || 1);
+    if (!Number.isFinite(qty) || qty <= 0) return { ok: false, message: '請輸入有效購買戶數' };
+
     const catalog = this.data.REAL_ESTATE_CATALOG || [];
     const item = catalog.find((x) => x.id === catalogId);
     if (!item) return { ok: false, message: '找不到該房地產標的' };
 
     const currentPrice = (this.state.realEstatePrices || {})[item.id] || item.basePrice;
     const isPresale = item.type === 'presale';
-    const downPayment = isPresale ? Math.round(currentPrice * item.downPaymentRatio) : currentPrice;
-    const buyFee = isPresale ? 0 : Math.round(currentPrice * RE_BUY_FEE_RATE);
-    const totalCashOut = downPayment + buyFee;
+    const unitDownPayment = isPresale ? Math.round(currentPrice * item.downPaymentRatio) : currentPrice;
+    const unitBuyFee = isPresale ? 0 : Math.round(currentPrice * RE_BUY_FEE_RATE);
+    const unitCashOut = unitDownPayment + unitBuyFee;
+    const totalDownPayment = unitDownPayment * qty;
+    const totalBuyFee = unitBuyFee * qty;
+    const totalCashOut = unitCashOut * qty;
 
     if (totalCashOut > this.state.cash) {
+      const maxUnits = Math.floor(this.state.cash / unitCashOut);
       return {
         ok: false,
-        message: `可用現金不足（需要 ${formatCurrency(totalCashOut)}，目前現金 ${formatCurrency(this.state.cash)}，可先至銀行融資）`,
+        message: `可用現金不足（買 ${qty} 戶需 ${formatCurrency(totalCashOut)}，目前現金最多可買 ${maxUnits} 戶，可先至銀行融資）`,
       };
     }
 
     this.state.cash -= totalCashOut;
     this.state.realEstateOwned = this.state.realEstateOwned || [];
-    const prop = {
-      uid: `re_${this.state.realEstateUidCounter++}`,
-      catalogId: item.id,
-      name: item.name,
-      area: item.area,
-      type: item.type,
-      purchasePrice: currentPrice,
-      currentPrice,
-      downPayment,
-      totalCost: totalCashOut,
-      monthlyRentRate: item.monthlyRentRate || 0,
-      daysHeld: 0,
-      deliveryDaysLeft: isPresale ? item.deliveryDays : 0,
-      totalRentCollected: 0,
-      boughtAt: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth}`,
-    };
-    this.state.realEstateOwned.unshift(prop);
+
+    // 同標的且同到期日（所有成屋皆為 0，同日買進之預售屋亦相同）直接合併為單一部位，避免清單無限堆疊
+    const targetDelivery = isPresale ? item.deliveryDays : 0;
+    let prop = this.state.realEstateOwned.find(
+      (p) => p.catalogId === item.id && (p.deliveryDaysLeft || 0) === targetDelivery
+    );
+    if (prop) {
+      const oldQty = Math.max(1, Math.floor(Number(prop.qty) || 1));
+      const newQty = oldQty + qty;
+      prop.purchasePrice = (prop.purchasePrice * oldQty + currentPrice * qty) / newQty;
+      prop.currentPrice = currentPrice;
+      prop.downPayment = (prop.downPayment || 0) + totalDownPayment;
+      prop.totalCost = (prop.totalCost || 0) + totalCashOut;
+      prop.qty = newQty;
+    } else {
+      prop = {
+        uid: `re_${this.state.realEstateUidCounter++}`,
+        catalogId: item.id,
+        name: item.name,
+        area: item.area,
+        type: item.type,
+        qty,
+        purchasePrice: currentPrice,
+        currentPrice,
+        downPayment: totalDownPayment,
+        totalCost: totalCashOut,
+        monthlyRentRate: item.monthlyRentRate || 0,
+        daysHeld: 0,
+        deliveryDaysLeft: targetDelivery,
+        totalRentCollected: 0,
+        boughtAt: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth}`,
+      };
+      this.state.realEstateOwned.unshift(prop);
+    }
+
+    // 韭留美模式收割期：進場買房同樣寫入隱藏修正壓力，避免成為避開收割的漏洞
+    if (this.state.gameMode === 'leek' && this.state.leekState && this.state.leekState.phase === 'harvest') {
+      this.state.leekState.housingTrapDays = Math.max(
+        this.state.leekState.housingTrapDays || 0,
+        10 + Math.floor(Math.random() * 8)
+      );
+    }
+
     this.state.yearTradesCount += 1;
 
     this.state.tradeLog.unshift({
@@ -2874,7 +2981,7 @@ class TwStockGameEngine {
       stockId: item.id,
       code: isPresale ? '預售屋' : '成屋',
       name: item.name,
-      qty: 1,
+      qty,
       price: currentPrice,
       total: totalCashOut,
       pnl: null,
@@ -2884,24 +2991,58 @@ class TwStockGameEngine {
     this.checkBankruptcy('購屋支出後淨資產歸零！');
     return {
       ok: true,
+      qty,
       property: prop,
       message: isPresale
-        ? `🏗️ 已簽約預售屋【${item.name}】（總價 ${formatCurrency(currentPrice)}，付 20% 自備款 ${formatCurrency(downPayment)}，${item.deliveryDays} 日後完工交屋）`
-        : `🏠 已購入成屋【${item.name}】（總價 ${formatCurrency(currentPrice)} + 規費 ${formatCurrency(buyFee)}，每月自動收租）`,
+        ? `🏗️ 已簽約預售屋【${item.name}】× ${qty} 戶（單價 ${formatCurrency(currentPrice)}，付 20% 自備款共 ${formatCurrency(totalDownPayment)}，${item.deliveryDays} 日後完工交屋）`
+        : `🏠 已購入成屋【${item.name}】× ${qty} 戶（含 1.5% 規費共 ${formatCurrency(totalCashOut)}，每月自動收租）`,
     };
   }
 
-  sellRealEstate(uid, autoDelivery = false) {
+  sellRealEstate(uid, autoDelivery = false, count = null) {
     if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
     this.state.realEstateOwned = this.state.realEstateOwned || [];
     const idx = this.state.realEstateOwned.findIndex((p) => p.uid === uid);
     if (idx < 0) return { ok: false, message: '找不到該筆持有房產' };
 
-    const [prop] = this.state.realEstateOwned.splice(idx, 1);
-    const val = this.getRealEstatePropertyValuation(prop);
-    const realized = val.pnl;
+    const prop = this.state.realEstateOwned[idx];
+    const propQty = Math.max(1, Math.floor(Number(prop.qty) || 1));
+    const sellQty = count === null || count === undefined ? propQty : Math.min(propQty, Math.max(1, Math.floor(Number(count) || 1)));
 
-    this.state.cash += val.netValue;
+    const fullVal = this.getRealEstatePropertyValuation(prop);
+    const isFull = sellQty >= propQty;
+    const fraction = sellQty / propQty;
+
+    let netValue;
+    let costBasis;
+    let realized;
+    if (isFull) {
+      netValue = fullVal.netValue;
+      costBasis = fullVal.costBasis;
+      realized = fullVal.pnl;
+      this.state.realEstateOwned.splice(idx, 1);
+    } else {
+      const releasedDown = Math.round((prop.downPayment || 0) * fraction);
+      const releasedTotalCost = Math.round((prop.totalCost || 0) * fraction);
+      const releasedRent = Math.round((prop.totalRentCollected || 0) * fraction);
+      const sliceProp = {
+        ...prop,
+        qty: sellQty,
+        downPayment: releasedDown,
+        totalCost: releasedTotalCost,
+      };
+      const sliceVal = this.getRealEstatePropertyValuation(sliceProp);
+      netValue = sliceVal.netValue;
+      costBasis = sliceVal.costBasis;
+      realized = sliceVal.pnl;
+
+      prop.qty = propQty - sellQty;
+      prop.downPayment = Math.max(0, (prop.downPayment || 0) - releasedDown);
+      prop.totalCost = Math.max(0, (prop.totalCost || 0) - releasedTotalCost);
+      prop.totalRentCollected = Math.max(0, (prop.totalRentCollected || 0) - releasedRent);
+    }
+
+    this.state.cash += netValue;
     this.state.realizedPnL += realized;
     this.state.yearTradesCount += 1;
     this.state.yearTotalSells += 1;
@@ -2913,9 +3054,9 @@ class TwStockGameEngine {
       stockId: prop.catalogId,
       code: prop.type === 'presale' ? '預售屋' : '成屋',
       name: prop.name,
-      qty: 1,
+      qty: sellQty,
       price: prop.currentPrice,
-      total: val.netValue,
+      total: netValue,
       pnl: realized,
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
@@ -2926,11 +3067,102 @@ class TwStockGameEngine {
       : prop.type === 'presale'
       ? '換約轉售'
       : '售出成屋';
+    const qtyTag = sellQty > 1 ? ` × ${sellQty} 戶` : '';
     return {
       ok: true,
+      qty: sellQty,
       realized,
-      netValue: val.netValue,
-      message: `🏠 ${actionTxt}【${prop.name}】實收 ${formatCurrency(val.netValue)}，實現損益 ${realized >= 0 ? '+' : ''}${formatCurrency(realized)}`,
+      netValue,
+      costBasis,
+      message: `🏠 ${actionTxt}【${prop.name}】${qtyTag}實收 ${formatCurrency(netValue)}，實現損益 ${realized >= 0 ? '+' : ''}${formatCurrency(realized)}`,
+    };
+  }
+
+  // 依標的批次出售（預售屋優先出清最快到期批次），回傳彙總實收與損益
+  sellRealEstateByCatalog(catalogId, count = 1) {
+    if (this.state.status === 'bankrupt') return { ok: false, message: '帳戶已破產清算' };
+    const reqQty = Math.floor(Number(count) || 1);
+    if (!Number.isFinite(reqQty) || reqQty <= 0) return { ok: false, message: '請輸入有效賣出戶數' };
+
+    this.state.realEstateOwned = this.state.realEstateOwned || [];
+    const matching = this.state.realEstateOwned
+      .filter((p) => p.catalogId === catalogId)
+      .sort((a, b) => (a.deliveryDaysLeft || 0) - (b.deliveryDaysLeft || 0));
+    if (matching.length === 0) return { ok: false, message: '目前未持有該房地產標的' };
+
+    const totalAvail = matching.reduce((acc, p) => acc + Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
+    let remaining = Math.min(totalAvail, reqQty);
+    let soldQty = 0;
+    let totalNetValue = 0;
+    let totalRealized = 0;
+    const sample = matching[0];
+
+    for (const lot of matching) {
+      if (remaining <= 0) break;
+      const lotQty = Math.max(1, Math.floor(Number(lot.qty) || 1));
+      const take = Math.min(lotQty, remaining);
+      const idx = this.state.realEstateOwned.indexOf(lot);
+      if (idx < 0) continue;
+
+      let netValue;
+      let realized;
+      if (take >= lotQty) {
+        const val = this.getRealEstatePropertyValuation(lot);
+        netValue = val.netValue;
+        realized = val.pnl;
+        this.state.realEstateOwned.splice(idx, 1);
+      } else {
+        const fraction = take / lotQty;
+        const releasedDown = Math.round((lot.downPayment || 0) * fraction);
+        const releasedTotalCost = Math.round((lot.totalCost || 0) * fraction);
+        const releasedRent = Math.round((lot.totalRentCollected || 0) * fraction);
+        const sliceVal = this.getRealEstatePropertyValuation({
+          ...lot,
+          qty: take,
+          downPayment: releasedDown,
+          totalCost: releasedTotalCost,
+        });
+        netValue = sliceVal.netValue;
+        realized = sliceVal.pnl;
+        lot.qty = lotQty - take;
+        lot.downPayment = Math.max(0, (lot.downPayment || 0) - releasedDown);
+        lot.totalCost = Math.max(0, (lot.totalCost || 0) - releasedTotalCost);
+        lot.totalRentCollected = Math.max(0, (lot.totalRentCollected || 0) - releasedRent);
+      }
+
+      totalNetValue += netValue;
+      totalRealized += realized;
+      soldQty += take;
+      remaining -= take;
+    }
+
+    this.state.cash += totalNetValue;
+    this.state.realizedPnL += totalRealized;
+    this.state.yearTradesCount += 1;
+    this.state.yearTotalSells += 1;
+    if (totalRealized > 0) this.state.yearWinningSells += 1;
+
+    this.state.tradeLog.unshift({
+      time: `Y${this.state.year}Q${this.state.quarter} M${this.state.monthInQuarter}D${this.state.dayInMonth} ${formatMinuteToClock(this.state.minuteIndex)}`,
+      side: 're_sell',
+      stockId: catalogId,
+      code: sample.type === 'presale' ? '預售屋' : '成屋',
+      name: sample.name,
+      qty: soldQty,
+      price: (this.state.realEstatePrices || {})[catalogId] || sample.currentPrice,
+      total: totalNetValue,
+      pnl: totalRealized,
+    });
+    if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
+
+    this.checkBankruptcy('房產處分結算後已實現淨資產歸零或為負數，破產出場！');
+    const actionTxt = sample.type === 'presale' ? '換約轉售' : '售出成屋';
+    return {
+      ok: true,
+      qty: soldQty,
+      netValue: totalNetValue,
+      realized: totalRealized,
+      message: `🏠 ${actionTxt}【${sample.name}】× ${soldQty} 戶，實收 ${formatCurrency(totalNetValue)}，實現損益 ${totalRealized >= 0 ? '+' : ''}${formatCurrency(totalRealized)}`,
     };
   }
 
@@ -2939,22 +3171,44 @@ class TwStockGameEngine {
     const presaleSettled = [];
     const policyEvents = [];
 
-    // 1) 更新全台房價指數（HPI）與各成屋／預售屋報價（參考利率政策、獨立房市事件與營建族群氣氛）
+    // 1) 更新全台房價指數（HPI）與各成屋／預售屋報價（移除保證上漲漂移，納入估值均值回歸、大盤連動、利率衝擊與房市多空循環）
     const bp = this.state.bankPolicy || {};
     const he = this.state.housingEvent || null;
     const conPrev = this.state.prevCloses.construction || 1;
     const conRet = conPrev > 0 ? ((this.state.prices.construction || conPrev) - conPrev) / conPrev : 0;
+    const taiexPrev = this.state.taiexPrevClose || 1;
+    const taiexRet = taiexPrev > 0 ? ((this.state.taiex || taiexPrev) - taiexPrev) / taiexPrev : 0;
+    const curHpi = this.state.housePriceIndex || 100;
+
+    // 房市多空估值均值回歸（對稱區間：HPI > 112 浮現過熱修正引力，HPI < 88 浮現低檔支撐）
+    let valuationPull = 0;
+    if (curHpi > 112) valuationPull = -Math.min(0.0035, (curHpi - 112) * 0.00018);
+    else if (curHpi < 88) valuationPull = Math.min(0.0035, (88 - curHpi) * 0.00018);
+
+    // 韭留美模式收割期房市陷阱拖累
+    let leekHousingDrag = 0;
+    if (
+      this.state.gameMode === 'leek' &&
+      this.state.leekState &&
+      this.state.leekState.phase === 'harvest' &&
+      (this.state.leekState.housingTrapDays || 0) > 0
+    ) {
+      leekHousingDrag = -0.0075;
+      this.state.leekState.housingTrapDays -= 1;
+    }
 
     const hpiRet = clamp(
-      0.00028 +
+      valuationPull +
+        leekHousingDrag +
         (bp.biasDaysLeft > 0 ? bp.houseDailyBias || 0 : 0) +
         (he ? he.dailyHpiBias || 0 : 0) +
-        conRet * 0.06 +
-        gaussianRandom() * 0.0020,
-      -0.018,
-      0.018
+        taiexRet * 0.14 +
+        conRet * 0.12 +
+        gaussianRandom() * 0.0038,
+      -0.025,
+      0.025
     );
-    this.state.housePriceIndex = Math.max(55, Number(((this.state.housePriceIndex || 100) * (1 + hpiRet)).toFixed(2)));
+    this.state.housePriceIndex = Math.max(52, Number((curHpi * (1 + hpiRet)).toFixed(2)));
     this.state.housePriceHistory = this.state.housePriceHistory || [];
     this.state.housePriceHistory.push(this.state.housePriceIndex);
     if (this.state.housePriceHistory.length > 120) this.state.housePriceHistory.shift();
@@ -2967,22 +3221,23 @@ class TwStockGameEngine {
         ? (he.dailyHpiBias * (item.eventSensitivity - item.hpiSensitivity) +
             (item.type === 'presale' ? he.presaleBonusBias || 0 : 0))
         : 0;
-      const noise = gaussianRandom() * (item.type === 'presale' ? 0.0036 : 0.0016);
-      const itemRet = clamp(hpiRet * item.hpiSensitivity + eventPart + noise, -0.032, 0.035);
+      const noise = gaussianRandom() * (item.type === 'presale' ? 0.0068 : 0.0032);
+      const itemRet = clamp(hpiRet * item.hpiSensitivity + eventPart + noise, -0.046, 0.046);
       const rawNext = prevP * (1 + itemRet);
-      const rounded = Math.max(Math.round(item.basePrice * 0.45), Math.round(rawNext / 10000) * 10000);
+      const rounded = Math.max(Math.round(item.basePrice * 0.40), Math.round(rawNext / 10000) * 10000);
       this.state.realEstatePrices[item.id] = rounded;
     });
 
-    // 同步持有房產報價、月底發放房租、預售屋交屋倒數
+    // 同步持有房產報價、月底發放房租（依持有戶數 qty 計）、預售屋交屋倒數
     const ownedSnapshot = (this.state.realEstateOwned || []).slice();
     ownedSnapshot.forEach((prop) => {
+      const qty = Math.max(1, Math.floor(Number(prop.qty) || 1));
       prop.currentPrice = this.state.realEstatePrices[prop.catalogId] || prop.currentPrice;
       prop.daysHeld = (prop.daysHeld || 0) + 1;
 
       if (prop.type === 'existing' && isMonthEnd && prop.monthlyRentRate > 0) {
         const ratio = Math.max(0.15, Math.min(1, prop.daysHeld / TRADING_DAYS_PER_MONTH));
-        const rent = Math.round(prop.currentPrice * prop.monthlyRentRate * ratio);
+        const rent = Math.round(prop.currentPrice * prop.monthlyRentRate * ratio * qty);
         if (rent > 0) {
           this.state.cash += rent;
           prop.totalRentCollected = (prop.totalRentCollected || 0) + rent;
@@ -2997,7 +3252,7 @@ class TwStockGameEngine {
         if (prop.deliveryDaysLeft <= 0 && this.state.status !== 'bankrupt') {
           const res = this.sellRealEstate(prop.uid, true);
           if (res.ok) {
-            presaleSettled.push({ name: prop.name, netValue: res.netValue, realized: res.realized });
+            presaleSettled.push({ name: prop.name, qty: res.qty || qty, netValue: res.netValue, realized: res.realized });
             events.push({ type: 'realestate_delivery', text: res.message });
           }
         }
@@ -3125,19 +3380,31 @@ class TwStockGameEngine {
       }
     }
 
-    // 4) 獨立房市事件倒數與隨機觸發
+    // 4) 獨立房市事件倒數與隨機觸發（多空事件積極輪動，反映真實房市景氣循環）
     if (this.state.housingEvent) {
       this.state.housingEvent.daysLeft = Math.max(0, (this.state.housingEvent.daysLeft || 1) - 1);
       if (this.state.housingEvent.daysLeft <= 0) {
         this.state.housingEvent = null;
-        this.state.housingEventCooldown = 10 + Math.floor(Math.random() * 10);
+        this.state.housingEventCooldown = 5 + Math.floor(Math.random() * 7);
       }
     } else {
       this.state.housingEventCooldown = Math.max(0, (this.state.housingEventCooldown || 0) - 1);
-      if (this.state.housingEventCooldown <= 0 && Math.random() < 0.25) {
+      if (this.state.housingEventCooldown <= 0 && Math.random() < 0.36) {
         const pool = this.data.REAL_ESTATE_EVENTS || [];
         if (pool.length > 0) {
-          const ev = pool[Math.floor(Math.random() * pool.length)];
+          let chosenPool = pool;
+          // 韭留美模式收割期持有房產時，顯著提高利空打房／建商事件機率
+          if (
+            this.state.gameMode === 'leek' &&
+            this.state.leekState &&
+            this.state.leekState.phase === 'harvest' &&
+            this.getTotalRealEstateUnits() > 0 &&
+            Math.random() < 0.85
+          ) {
+            const bearPool = pool.filter((e) => e.tone === 'down');
+            if (bearPool.length > 0) chosenPool = bearPool;
+          }
+          const ev = chosenPool[Math.floor(Math.random() * chosenPool.length)];
           const dur = ev.minDays + Math.floor(Math.random() * (ev.maxDays - ev.minDays + 1));
           this.state.housingEvent = {
             ...ev,

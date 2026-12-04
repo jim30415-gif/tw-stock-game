@@ -664,4 +664,49 @@ assert.equal(eng18.getNetAssets(), netBeforeBorrow, '借券空單回補前後總
 assert.equal(openBorrowLog.total - coverBorrowLog.total, coverBorrowRes.realized, '借券空單成交紀錄差額必須等於實現損益');
 console.log('✅ 22. 當沖做多／當沖放空／借券放空顯示損益、總淨資產與成交紀錄 1 元不差完全對齊驗證通過');
 
-console.log('🎉 所有核心規則與改版功能測試（22/22）全數通過！');
+// 23. 驗證房地產空頭實質虧損、同標的堆疊合併、自選戶數／滿倉買進與分批／全數出清
+const eng19 = new TwStockGameEngine(dataLib);
+eng19.createNewGame();
+eng19.state.cash = 41000000; // 自有資金 4,100 萬測試多戶合併、滿倉買進與空頭虧損出清
+
+// 23a. 分次買進同一檔成屋 3 戶 + 2 戶 -> 應合併重疊為 1 筆部位（totalQty = 5）
+assert.equal(eng19.buyRealEstate('re_studio', 3).ok, true);
+assert.equal(eng19.buyRealEstate('re_studio', 2).ok, true);
+assert.equal(eng19.state.realEstateOwned.length, 1, '同檔成屋重複買進應重疊合併而非一直堆疊');
+assert.equal(eng19.getTotalRealEstateUnits(), 5);
+
+// 23b. 一鍵滿倉買進預售屋
+const maxPre = eng19.getMaxAffordableRealEstateUnits('re_presale_metro');
+assert.ok(maxPre >= 5, `應可計算預售屋滿倉戶數，實得 ${maxPre}`);
+assert.equal(eng19.buyRealEstate('re_presale_metro', maxPre).ok, true, '應可一鍵滿倉簽約預售屋');
+assert.equal(eng19.getGroupedRealEstateOwned().length, 2, '應僅合併顯示 2 檔標的卡片');
+
+// 23c. 注入央行打房＋建商危機＋升息 -> 驗證房價指數下跌且成屋／預售屋確實會虧損
+const crashEv = dataLib.REAL_ESTATE_EVENTS.find((e) => e.code === 'builder_default');
+const hikeEv = dataLib.BANK_POLICY_EVENTS.find((e) => e.code === 'rate_hike');
+eng19.state.housingEvent = { ...crashEv, daysLeft: 25 };
+eng19.state.bankPolicy = { ...hikeEv, daysLeft: 25, biasDaysLeft: 20 };
+const hpiBeforeCrash = eng19.state.housePriceIndex;
+for (let d = 0; d < 18; d++) {
+  eng19.workPoliceSingleDay();
+}
+assert.ok(eng19.state.housePriceIndex < hpiBeforeCrash * 0.94, `打房＋升息＋建商風暴下房價指數應明顯下跌: ${hpiBeforeCrash} -> ${eng19.state.housePriceIndex}`);
+const groupsAfterCrash = eng19.getGroupedRealEstateOwned();
+const preGroup = groupsAfterCrash.find((g) => g.catalogId === 're_presale_metro');
+const existGroup = groupsAfterCrash.find((g) => g.catalogId === 're_studio');
+assert.ok(existGroup && existGroup.totalPnl < 0, `房市空頭時成屋應確實出現虧損，實得 ${existGroup && existGroup.totalPnl}`);
+assert.ok(preGroup && preGroup.totalPnl < -1000000, `房市空頭時 5x 槓桿預售屋應大幅虧損，實得 ${preGroup && preGroup.totalPnl}`);
+
+// 23d. 分批賣出 2 戶成屋，再全數出清剩餘 3 戶
+const sell2 = eng19.sellRealEstateByCatalog('re_studio', 2);
+assert.equal(sell2.ok, true);
+assert.equal(sell2.qty, 2);
+assert.equal(eng19.getGroupedRealEstateOwned().find((g) => g.catalogId === 're_studio').totalQty, 3);
+const remGroup = eng19.getGroupedRealEstateOwned().find((g) => g.catalogId === 're_studio');
+const sellRest = eng19.sellRealEstateByCatalog('re_studio', 999);
+assert.equal(sellRest.ok, true);
+assert.equal(sellRest.qty, 3);
+assert.equal(sellRest.netValue, remGroup.totalNetValue, '全數出清實收應與合併卡片顯示 1 元不差');
+console.log(`✅ 23. 房地產空頭實質虧損（HPI ${hpiBeforeCrash}→${eng19.state.housePriceIndex}、預售損益 ${preGroup.totalPnl}）、同標的堆疊合併、滿倉買進與分批出清驗證通過`);
+
+console.log('🎉 所有核心規則與改版功能測試（23/23）全數通過！');

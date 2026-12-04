@@ -463,6 +463,8 @@
     condQty: 1,
     condPrice: '',
     brokerLotsDraft: {}, // stockId -> 整張借券張數草稿（僅限整張）
+    reBuyQtyDraft: {}, // catalogId -> 房地產買進戶數草稿
+    reSellQtyDraft: {}, // catalogId -> 房地產賣出戶數草稿
     speed: 1,
     paused: false,
     activeModal: null, // null | 'confirm_reset' | 'landing_menu' | 'friends' | 'guide' | 'paper' | 'debrief' | 'rumors' | 'broker' | 'bank' | 'realestate' | 'police' | 'annual' | 'bankrupt' | 'share_code' | 'import_friend'
@@ -905,7 +907,7 @@
       subBroker.textContent = `整張借券・${bCapLabel}${feeNote}`;
     }
 
-    const reOwnedCount = (s.realEstateOwned || []).length;
+    const reOwnedCount = engine.getTotalRealEstateUnits();
     const reBadge = $('re-owned-badge');
     if (reBadge) {
       reBadge.textContent = `${reOwnedCount} 戶`;
@@ -914,7 +916,7 @@
     const subRe = $('npc-sub-realestate');
     if (subRe) {
       const hpiStr = (s.housePriceIndex || 100).toFixed(1);
-      const evHint = s.housingEvent ? (s.housingEvent.tone === 'up' ? '・🔥多頭' : '・❄️管制') : '・成屋/預售';
+      const evHint = s.housingEvent ? (s.housingEvent.tone === 'up' ? '・🔥多頭' : '・❄️利空') : '・成屋/預售';
       subRe.textContent = `房價 ${hpiStr}${evHint}`;
     }
 
@@ -954,7 +956,7 @@
     const net = engine.getNetAssets();
     const portVal = engine.getPortfolioValue();
     const reVal = engine.getTotalRealEstateNetValue();
-    const reCount = (s.realEstateOwned || []).length;
+    const reCount = engine.getTotalRealEstateUnits();
     const dayLongPnL = engine.getDayLongUnrealizedPnL();
     const dayLongNotional = engine.getTotalDayLongNotional();
     const shortPnL = engine.getShortUnrealizedPnL();
@@ -1148,7 +1150,7 @@
           const sl = sideLabel[tr.side] || { txt: tr.side, cls: 'bg-[var(--secondary)]' };
           const isRealEstate = tr.side === 're_buy' || tr.side === 're_sell' || tr.side === 're_deliver';
           const qtyPriceStr = isRealEstate
-            ? `1 戶 @ 總價 ${formatCurrency(tr.price)}`
+            ? `${(tr.qty || 1).toLocaleString()} 戶 @ 單價 ${formatCurrency(tr.price)}`
             : `${tr.qty.toLocaleString()}股 @ ${formatTwsePrice(tr.price)}`;
           return `
           <div class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
@@ -2895,24 +2897,25 @@
     });
   }
 
-  // 獨立 NPC「房地產（富邸地產）」：成屋收租 ＆ 預售屋 20% 自備款槓桿交易
+  // 獨立 NPC「房地產（富邸地產）」：成屋收租 ＆ 預售屋 20% 自備款槓桿交易（同標的堆疊合併 + 自選戶數／一鍵滿倉）
   function renderRealEstateModal(container) {
     const s = engine.state;
     const hpi = s.housePriceIndex || 100.0;
     const hpiPct = hpi - 100.0;
-    const owned = s.realEstateOwned || [];
+    const groups = engine.getGroupedRealEstateOwned();
+    const totalUnits = engine.getTotalRealEstateUnits();
     const reNetVal = engine.getTotalRealEstateNetValue();
     const he = s.housingEvent || null;
     const catalog = REAL_ESTATE_CATALOG || [];
 
     let npcSpeech =
-      '歡迎來到富邸地產！成屋能每月穩定收租抗通膨，預售屋只要 20% 自備款就能以 5 倍槓桿卡位重劃區，但要留意全台房價指數與房市政策動向喔！';
+      '歡迎來到富邸地產！成屋能每月穩定收租，預售屋 20% 自備款即享 5 倍槓桿；房市有漲也有跌，遇打房、升息或建商風暴務必做好停損與資金控管！';
     if (he && he.tone === 'up') {
       npcSpeech = `最近「${he.title.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '')}」讓看屋人潮擠爆接待中心，預售屋漲勢特別有感！`;
     } else if (he && he.tone === 'down') {
-      npcSpeech = `最近「${he.title.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '')}」壓抑房市買氣，手上有高槓桿預售屋的話要注意風險控管！`;
-    } else if (owned.length > 0) {
-      npcSpeech = `貴賓名下已有 ${owned.length} 戶不動產，總淨值 ${formatCurrency(reNetVal)}，成屋每月底會自動將房租匯入您的現金帳戶！`;
+      npcSpeech = `最近「${he.title.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '')}」重擊房市買氣，高槓桿預售屋跌起來很容易把自備款虧光喔！`;
+    } else if (totalUnits > 0) {
+      npcSpeech = `貴賓名下共有 ${totalUnits} 戶不動產（${groups.length} 檔標的），總淨值 ${formatCurrency(reNetVal)}，同標的已自動為您合併管理！`;
     }
 
     container.innerHTML = `
@@ -2920,7 +2923,7 @@
         <div class="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 class="text-lg font-extrabold">🏠 富邸地產・獨立房地產投資顧問</h2>
-            <div class="text-xs text-[var(--muted-foreground)]">成屋每月自動收租・預售屋 20% 自備款（5x 槓桿）・獨立參考房價指數與房市事件</div>
+            <div class="text-xs text-[var(--muted-foreground)]">成屋每月收租・預售屋 20% 自備款（5x 槓桿）・獨立參考房價指數、利率與多空房市事件</div>
           </div>
           <button id="btn-modal-close" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0 whitespace-nowrap">關閉</button>
         </div>
@@ -2961,7 +2964,7 @@
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">名下房產淨值</div>
             <div class="text-base font-bold font-mono tabular-nums mt-0.5">${formatCurrency(reNetVal)}</div>
-            <div class="text-[11px] text-[var(--muted-foreground)]">共持有 ${owned.length} 戶</div>
+            <div class="text-[11px] text-[var(--muted-foreground)]">共 ${totalUnits} 戶（${groups.length} 檔）</div>
           </div>
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
             <div class="text-[var(--muted-foreground)]">累計房租收入</div>
@@ -2975,58 +2978,81 @@
           </div>
         </div>
 
-        <!-- 已持有房地產 -->
+        <!-- 已持有房地產（同標的自動重疊彙總，不重複堆疊） -->
         <div class="space-y-2">
-          <div class="text-xs font-extrabold">🔑 名下持有物件（${owned.length} 戶）</div>
+          <div class="text-xs font-extrabold">🔑 名下持有物件（共 ${totalUnits} 戶${groups.length > 0 ? `・已依標的合併為 ${groups.length} 項` : ''}）</div>
           ${
-            owned.length === 0
-              ? `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前尚未持有任何房地產物件，可由下方精選建案進場！</div>`
-              : `<div class="space-y-2">${owned
-                  .map((prop) => {
-                    const val = engine.getRealEstatePropertyValuation(prop);
-                    const isPre = prop.type === 'presale';
-                    const estMonthlyRent = isPre ? 0 : Math.round(prop.currentPrice * prop.monthlyRentRate);
+            groups.length === 0
+              ? `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前尚未持有任何房地產物件，可由下方精選建案選戶數或一鍵滿倉進場！</div>`
+              : `<div class="space-y-2">${groups
+                  .map((g) => {
+                    const isPre = g.type === 'presale';
+                    const draftSell = Math.min(g.totalQty, Math.max(1, Math.floor(Number(ui.reSellQtyDraft[g.catalogId]) || 1)));
+                    ui.reSellQtyDraft[g.catalogId] = draftSell;
+                    const deliveryLabel =
+                      g.minDeliveryDaysLeft === g.maxDeliveryDaysLeft
+                        ? `剩 ${g.minDeliveryDaysLeft} 交易日完工交屋`
+                        : `${g.minDeliveryDaysLeft}～${g.maxDeliveryDaysLeft} 日分批完工交屋（優先出清最快到期）`;
                     return `
-                    <div class="p-3.5 rounded-xl bg-[var(--background)] border ${isPre ? 'border-amber-500/45' : 'border-emerald-500/40'} flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div class="space-y-1 min-w-0">
+                    <div class="p-3.5 rounded-xl bg-[var(--background)] border ${isPre ? 'border-amber-500/45' : 'border-emerald-500/40'} flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div class="space-y-1 min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 flex-wrap">
-                          <span class="px-2 py-0.5 rounded font-bold ${isPre ? 'tw-short-soft' : 'bg-emerald-500/15 text-emerald-400'}">${isPre ? '🏗️ 預售屋・5x槓桿' : '🏠 成屋收租'}</span>
-                          <span class="font-extrabold text-sm">${prop.name}</span>
-                          <span class="text-[var(--muted-foreground)]">${prop.area}</span>
+                          <span class="px-2 py-0.5 rounded font-bold whitespace-nowrap ${isPre ? 'tw-short-soft' : 'bg-emerald-500/15 text-emerald-400'}">${isPre ? '🏗️ 預售屋・5x槓桿' : '🏠 成屋收租'}</span>
+                          <span class="font-extrabold text-sm">${g.name}</span>
+                          <span class="px-2 py-0.5 rounded-full font-mono font-extrabold whitespace-nowrap bg-[var(--primary)]/20 text-sky-300 border border-[var(--primary)]/40">× ${g.totalQty.toLocaleString()} 戶</span>
+                          <span class="text-[var(--muted-foreground)]">${g.area}</span>
                         </div>
                         <div class="font-mono text-[var(--muted-foreground)]">
-                          購入總價 ${formatCurrency(prop.purchasePrice)} ➔ 現價 <strong class="text-[var(--foreground)]">${formatCurrency(prop.currentPrice)}</strong>
+                          平均買價 ${formatCurrency(g.avgPurchasePrice)} ➔ 現價 <strong class="text-[var(--foreground)]">${formatCurrency(g.currentPrice)}</strong>
                         </div>
                         <div class="flex flex-wrap gap-x-3 gap-y-0.5">
-                          <span>立即處分實收：<strong class="font-mono text-[var(--foreground)]">${formatCurrency(val.netValue)}</strong></span>
-                          <span>淨損益：<strong class="font-mono ${twColorClass(val.pnl)}">${val.pnl >= 0 ? '+' : ''}${formatCurrency(val.pnl)} (${formatPct(val.pnlPct)})</strong></span>
+                          <span>全部處分實收：<strong class="font-mono text-[var(--foreground)]">${formatCurrency(g.totalNetValue)}</strong></span>
+                          <span>總淨損益：<strong class="font-mono ${twColorClass(g.totalPnl)}">${g.totalPnl >= 0 ? '+' : ''}${formatCurrency(g.totalPnl)} (${formatPct(g.totalPnlPct)})</strong></span>
                           ${
                             isPre
-                              ? `<span class="text-amber-400 font-semibold">⏳ 剩 ${prop.deliveryDaysLeft} 交易日完工交屋</span>`
-                              : `<span class="text-emerald-400 font-semibold">💰 月租 ≈ ${formatCurrency(estMonthlyRent)}（已收 ${formatCurrency(prop.totalRentCollected || 0)}）</span>`
+                              ? `<span class="text-amber-400 font-semibold">⏳ ${deliveryLabel}</span>`
+                              : `<span class="text-emerald-400 font-semibold">💰 合計月租 ≈ ${formatCurrency(g.estMonthlyRent)}（已收 ${formatCurrency(g.totalRentCollected)}）</span>`
                           }
                         </div>
                       </div>
-                      <button data-sell-re="${prop.uid}" class="btn-sell-re px-3.5 py-2 rounded-xl text-xs font-bold tw-down-bg hover:opacity-85 shrink-0">${isPre ? '換約轉售' : '售出成屋'}</button>
+                      <div class="flex items-center justify-end sm:justify-start gap-1.5 flex-wrap shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--card-border)]">
+                        ${
+                          g.totalQty > 1
+                            ? `<div class="inline-flex items-center rounded-lg bg-[var(--card)] border border-[var(--border)] overflow-hidden">
+                                <button type="button" data-re-sell-step="-1" data-catalog-id="${g.catalogId}" data-max="${g.totalQty}" class="btn-re-sell-step px-2 py-1.5 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="減少賣出戶數">−</button>
+                                <input data-catalog-id="${g.catalogId}" data-max="${g.totalQty}" type="number" inputmode="numeric" min="1" max="${g.totalQty}" step="1" value="${draftSell}" class="re-sell-qty-input w-12 py-1 text-center font-mono font-bold text-xs bg-transparent text-[var(--foreground)] focus:outline-none" aria-label="${g.name}賣出戶數" />
+                                <span class="pr-1.5 text-[11px] text-[var(--muted-foreground)]">戶</span>
+                                <button type="button" data-re-sell-step="1" data-catalog-id="${g.catalogId}" data-max="${g.totalQty}" class="btn-re-sell-step px-2 py-1.5 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="增加賣出戶數">＋</button>
+                              </div>
+                              <button type="button" data-sell-catalog="${g.catalogId}" class="btn-sell-re px-3 py-1.5 rounded-xl text-xs font-bold tw-down-bg hover:opacity-85 whitespace-nowrap">${isPre ? '換約' : '售出'}</button>
+                              <button type="button" data-sell-catalog="${g.catalogId}" data-sell-all="1" class="btn-sell-re-all px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 whitespace-nowrap">全部出清</button>`
+                            : `<button type="button" data-sell-catalog="${g.catalogId}" data-sell-all="1" class="btn-sell-re px-3.5 py-2 rounded-xl text-xs font-bold tw-down-bg hover:opacity-85 shrink-0">${isPre ? '換約轉售' : '售出成屋'}</button>`
+                        }
+                      </div>
                     </div>`;
                   })
                   .join('')}</div>`
           }
         </div>
 
-        <!-- 市場精選物件（3 成屋 + 2 預售屋） -->
+        <!-- 市場精選物件（3 成屋 + 2 預售屋，支援直接選戶數或一鍵滿倉） -->
         <div class="space-y-2">
-          <div class="text-xs font-extrabold">🏗️ 精選掛牌物件（成屋 ＆ 預售屋）</div>
+          <div class="text-xs font-extrabold">🏗️ 精選掛牌物件（支援自選購買戶數 ＆ 一鍵滿倉）</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             ${catalog
               .map((item) => {
                 const curP = (s.realEstatePrices || {})[item.id] || item.basePrice;
                 const diffPct = ((curP - item.basePrice) / item.basePrice) * 100;
                 const isPre = item.type === 'presale';
-                const cashNeeded = isPre
+                const unitCashNeeded = isPre
                   ? Math.round(curP * item.downPaymentRatio)
                   : curP + Math.round(curP * RE_BUY_FEE_RATE);
-                const canAfford = s.cash >= cashNeeded;
+                const maxUnits = engine.getMaxAffordableRealEstateUnits(item.id);
+                const rawDraft = Math.max(1, Math.floor(Number(ui.reBuyQtyDraft[item.id]) || 1));
+                const draftQty = maxUnits > 0 ? Math.min(rawDraft, maxUnits) : 1;
+                ui.reBuyQtyDraft[item.id] = draftQty;
+                const totalNeeded = unitCashNeeded * draftQty;
+                const canAfford = maxUnits > 0 && draftQty <= maxUnits;
                 const estRent = isPre ? 0 : Math.round(curP * item.monthlyRentRate);
 
                 return `
@@ -3041,27 +3067,52 @@
                   </div>
                   <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
                     <div class="flex items-center justify-between font-mono">
-                      <span class="text-[var(--muted-foreground)]">目前總價</span>
+                      <span class="text-[var(--muted-foreground)]">單戶總價</span>
                       <strong class="text-sm">${formatCurrency(curP)}</strong>
                     </div>
                     <div class="flex items-center justify-between font-mono">
-                      <span class="text-[var(--muted-foreground)]">${isPre ? '進場自備款 (20%)' : '含 1.5% 規費總額'}</span>
-                      <strong class="${canAfford ? 'text-[var(--foreground)]' : 'text-[var(--error)]'}">${formatCurrency(cashNeeded)}</strong>
+                      <span class="text-[var(--muted-foreground)]">${isPre ? '單戶自備款 (20%)' : '單戶含 1.5% 規費'}</span>
+                      <strong class="${maxUnits > 0 ? 'text-[var(--foreground)]' : 'text-[var(--error)]'}">${formatCurrency(unitCashNeeded)}</strong>
                     </div>
                     <div class="text-[11px] text-[var(--muted-foreground)]">
                       ${
                         isPre
-                          ? `完工期 ${item.deliveryDays} 交易日・換約費 1.5%・對房市事件高度敏感`
-                          : `預估月租金 ${formatCurrency(estRent)}/月・售屋仲介費 2%`
+                          ? `完工期 ${item.deliveryDays} 交易日・換約費 1.5%・最多可買 <strong class="font-mono text-[var(--foreground)]">${maxUnits.toLocaleString()}</strong> 戶`
+                          : `預估月租 ${formatCurrency(estRent)}/戶・仲介費 2%・最多可買 <strong class="font-mono text-[var(--foreground)]">${maxUnits.toLocaleString()}</strong> 戶`
                       }
                     </div>
-                    <button data-buy-re="${item.id}" class="btn-buy-re w-full py-2 rounded-xl text-xs font-bold ${
-                      canAfford
-                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90'
-                        : 'bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed'
-                    }" ${canAfford ? '' : 'disabled'}>
-                      ${canAfford ? (isPre ? '🏗️ 簽約買進預售屋' : '🏠 立即買進成屋') : '現金不足（可先至銀行借貸）'}
-                    </button>
+
+                    <!-- 購買戶數調整列 + 即時總價小計 -->
+                    <div class="flex items-center justify-between gap-2 pt-0.5">
+                      <div class="inline-flex items-center rounded-lg bg-[var(--card)] border border-[var(--border)] overflow-hidden shrink-0">
+                        <button type="button" data-re-buy-step="-1" data-catalog-id="${item.id}" data-max="${Math.max(1, maxUnits)}" data-unit-cash="${unitCashNeeded}" class="btn-re-buy-step px-2.5 py-1.5 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="減少買進戶數">−</button>
+                        <input data-catalog-id="${item.id}" data-max="${Math.max(1, maxUnits)}" data-unit-cash="${unitCashNeeded}" type="number" inputmode="numeric" min="1" max="${Math.max(1, maxUnits)}" step="1" value="${draftQty}" class="re-buy-qty-input w-12 py-1 text-center font-mono font-bold text-xs bg-transparent text-[var(--foreground)] focus:outline-none" aria-label="${item.name}購買戶數" />
+                        <span class="pr-1.5 text-[11px] text-[var(--muted-foreground)]">戶</span>
+                        <button type="button" data-re-buy-step="1" data-catalog-id="${item.id}" data-max="${Math.max(1, maxUnits)}" data-unit-cash="${unitCashNeeded}" class="btn-re-buy-step px-2.5 py-1.5 text-xs font-bold hover:bg-[var(--secondary)]" aria-label="增加買進戶數">＋</button>
+                      </div>
+                      <div class="text-right font-mono text-[11px] truncate">
+                        <span class="text-[var(--muted-foreground)]">需 </span>
+                        <strong data-subtotal-for="${item.id}" class="${canAfford ? 'text-[var(--foreground)]' : 'text-[var(--error)]'}">${formatCurrency(totalNeeded)}</strong>
+                      </div>
+                    </div>
+
+                    <!-- 買進指定戶數 / 一鍵直接滿倉 -->
+                    <div class="grid grid-cols-2 gap-1.5">
+                      <button type="button" data-buy-re="${item.id}" data-is-presale="${isPre ? '1' : '0'}" class="btn-buy-re py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap truncate ${
+                        canAfford
+                          ? 'bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90'
+                          : 'bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed'
+                      }" ${canAfford ? '' : 'disabled'}>
+                        ${canAfford ? (isPre ? `🏗️ 簽約 ${draftQty.toLocaleString()} 戶` : `🏠 買進 ${draftQty.toLocaleString()} 戶`) : '現金不足'}
+                      </button>
+                      <button type="button" data-buy-re-max="${item.id}" data-max="${maxUnits}" class="btn-buy-re-max py-2 px-2 rounded-xl text-[11px] sm:text-xs font-bold whitespace-nowrap truncate ${
+                        maxUnits > 0
+                          ? 'tw-up-bg border border-rose-500/40 hover:opacity-90'
+                          : 'bg-[var(--secondary)] text-[var(--muted-foreground)] cursor-not-allowed'
+                      }" ${maxUnits > 0 ? '' : 'disabled'}>
+                        ${maxUnits > 0 ? `🔥 直接滿倉 (${maxUnits.toLocaleString()}戶)` : '無法滿倉'}
+                      </button>
+                    </div>
                   </div>
                 </div>`;
               })
@@ -3075,29 +3126,129 @@
       renderAll();
     });
 
-    container.querySelectorAll('.btn-buy-re').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = engine.buyRealEstate(btn.dataset.buyRe);
-        showToast(res.message, res.ok ? 'success' : 'error');
-        if (engine.state.status === 'bankrupt') {
-          recordOutcomeToLeaderboard('bankrupt');
-          ui.activeModal = 'bankrupt';
+    const syncBuyCardPreview = (catalogId, qtyVal) => {
+      const inp = container.querySelector(`.re-buy-qty-input[data-catalog-id="${catalogId}"]`);
+      if (!inp) return;
+      const maxU = engine.getMaxAffordableRealEstateUnits(catalogId);
+      const unitCash = Number(inp.dataset.unitCash) || 0;
+      const cleanQty = Math.max(1, Math.min(Math.max(1, maxU), Math.floor(Number(qtyVal) || 1)));
+      ui.reBuyQtyDraft[catalogId] = cleanQty;
+      inp.value = String(cleanQty);
+      const subEl = container.querySelector(`[data-subtotal-for="${catalogId}"]`);
+      if (subEl) subEl.textContent = formatCurrency(unitCash * cleanQty);
+      const buyBtn = container.querySelector(`.btn-buy-re[data-buy-re="${catalogId}"]`);
+      if (buyBtn && maxU > 0) {
+        const isPre = buyBtn.dataset.isPresale === '1';
+        buyBtn.textContent = isPre ? `🏗️ 簽約 ${cleanQty} 戶` : `🏠 買進 ${cleanQty} 戶`;
+      }
+    };
+
+    container.querySelectorAll('.re-buy-qty-input').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const id = inp.dataset.catalogId;
+        const maxU = engine.getMaxAffordableRealEstateUnits(id);
+        const raw = Math.floor(Number(inp.value) || 0);
+        if (raw <= 0) return;
+        const clamped = maxU > 0 ? Math.min(raw, maxU) : raw;
+        ui.reBuyQtyDraft[id] = clamped;
+        const unitCash = Number(inp.dataset.unitCash) || 0;
+        const subEl = container.querySelector(`[data-subtotal-for="${id}"]`);
+        if (subEl) subEl.textContent = formatCurrency(unitCash * clamped);
+        const buyBtn = container.querySelector(`.btn-buy-re[data-buy-re="${id}"]`);
+        if (buyBtn && maxU > 0) {
+          const isPre = buyBtn.dataset.isPresale === '1';
+          buyBtn.textContent = isPre ? `🏗️ 簽約 ${clamped} 戶` : `🏠 買進 ${clamped} 戶`;
         }
-        saveGame();
-        renderAll();
+      });
+      inp.addEventListener('blur', () => {
+        syncBuyCardPreview(inp.dataset.catalogId, inp.value);
       });
     });
 
+    container.querySelectorAll('.btn-re-buy-step').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.catalogId;
+        const delta = Number(btn.dataset.reBuyStep) || 0;
+        const cur = Math.max(1, Math.floor(Number(ui.reBuyQtyDraft[id]) || 1));
+        syncBuyCardPreview(id, cur + delta);
+      });
+    });
+
+    const handleBuyResult = (res) => {
+      showToast(res.message, res.ok ? 'success' : 'error');
+      if (engine.state.status === 'bankrupt') {
+        recordOutcomeToLeaderboard('bankrupt');
+        ui.activeModal = 'bankrupt';
+      }
+      saveGame();
+      renderAll();
+    };
+
+    container.querySelectorAll('.btn-buy-re').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.buyRe;
+        const qty = Math.max(1, Math.floor(Number(ui.reBuyQtyDraft[id]) || 1));
+        handleBuyResult(engine.buyRealEstate(id, qty));
+      });
+    });
+
+    container.querySelectorAll('.btn-buy-re-max').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.buyReMax;
+        const maxU = engine.getMaxAffordableRealEstateUnits(id);
+        if (maxU <= 0) {
+          showToast('目前可用現金不足，無法買進（可先至銀行融資）', 'error');
+          return;
+        }
+        handleBuyResult(engine.buyRealEstate(id, maxU));
+      });
+    });
+
+    container.querySelectorAll('.re-sell-qty-input').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const id = inp.dataset.catalogId;
+        const maxQ = Math.max(1, Number(inp.dataset.max) || 1);
+        const v = Math.max(1, Math.min(maxQ, Math.floor(Number(inp.value) || 1)));
+        ui.reSellQtyDraft[id] = v;
+      });
+    });
+
+    container.querySelectorAll('.btn-re-sell-step').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.catalogId;
+        const maxQ = Math.max(1, Number(btn.dataset.max) || 1);
+        const delta = Number(btn.dataset.reSellStep) || 0;
+        const cur = Math.max(1, Math.floor(Number(ui.reSellQtyDraft[id]) || 1));
+        const next = Math.max(1, Math.min(maxQ, cur + delta));
+        ui.reSellQtyDraft[id] = next;
+        const inp = container.querySelector(`.re-sell-qty-input[data-catalog-id="${id}"]`);
+        if (inp) inp.value = String(next);
+      });
+    });
+
+    const handleSellResult = (res) => {
+      showToast(res.message, res.ok ? 'success' : 'error');
+      if (engine.state.status === 'bankrupt') {
+        recordOutcomeToLeaderboard('bankrupt');
+        ui.activeModal = 'bankrupt';
+      }
+      saveGame();
+      renderAll();
+    };
+
     container.querySelectorAll('.btn-sell-re').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = engine.sellRealEstate(btn.dataset.sellRe);
-        showToast(res.message, res.ok ? 'success' : 'error');
-        if (engine.state.status === 'bankrupt') {
-          recordOutcomeToLeaderboard('bankrupt');
-          ui.activeModal = 'bankrupt';
-        }
-        saveGame();
-        renderAll();
+        const id = btn.dataset.sellCatalog;
+        const isAll = btn.dataset.sellAll === '1';
+        const qty = isAll ? 999999 : Math.max(1, Math.floor(Number(ui.reSellQtyDraft[id]) || 1));
+        handleSellResult(engine.sellRealEstateByCatalog(id, qty));
+      });
+    });
+
+    container.querySelectorAll('.btn-sell-re-all').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.sellCatalog;
+        handleSellResult(engine.sellRealEstateByCatalog(id, 999999));
       });
     });
   }

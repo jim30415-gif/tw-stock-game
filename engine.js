@@ -1526,12 +1526,65 @@ class TwStockGameEngine {
     );
   }
 
+  // 當沖多單「立即平倉實收淨值與損益」（已計賣出手續費與當沖交易稅，與實際沖銷 1 元不差）
+  getDayLongValuation(stockId) {
+    const pos = (this.state.dayLongs || {})[stockId];
+    if (!pos || pos.shares <= 0) return null;
+    const stock = this.data.TW_STOCKS_BASE.find((s) => s.id === stockId);
+    const price = this.state.prices[stockId] || 0;
+    const qty = pos.shares;
+    const sellSubtotal = Math.round(price * qty);
+    const sellFee = Math.max(MIN_FEE, Math.round(sellSubtotal * FEE_RATE));
+    const taxRate = getAssetSellTaxRate(stock, true);
+    const dayTax = Math.round(sellSubtotal * taxRate);
+    const netProceeds = Math.max(0, sellSubtotal - sellFee - dayTax);
+    const costBasis = Math.round(pos.costBasisLocked);
+    const pnl = netProceeds - costBasis;
+    const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+    return {
+      qty,
+      price,
+      sellSubtotal,
+      sellFee,
+      dayTax,
+      taxRate,
+      netProceeds,
+      costBasis,
+      pnl,
+      pnlPct,
+    };
+  }
+
+  // 當沖空單／借券空單「立即回補成本與損益」（已計回補買進手續費，與實際回補 1 元不差）
+  getShortValuation(stockId, mode = 'day') {
+    const map = mode === 'day' ? this.state.dayShorts : this.state.borrowShorts;
+    const pos = (map || {})[stockId];
+    if (!pos || pos.shares <= 0) return null;
+    const price = this.state.prices[stockId] || 0;
+    const qty = pos.shares;
+    const buySubtotal = Math.round(price * qty);
+    const buyFee = Math.max(MIN_FEE, Math.round(buySubtotal * FEE_RATE));
+    const buyTotalCost = buySubtotal + buyFee;
+    const proceedsLocked = Math.round(pos.proceedsLocked);
+    const pnl = proceedsLocked - buyTotalCost;
+    const pnlPct = proceedsLocked > 0 ? (pnl / proceedsLocked) * 100 : 0;
+    return {
+      qty,
+      price,
+      buySubtotal,
+      buyFee,
+      buyTotalCost,
+      proceedsLocked,
+      pnl,
+      pnlPct,
+    };
+  }
+
   getDayLongUnrealizedPnL() {
     let pnl = 0;
-    for (const [stockId, pos] of Object.entries(this.state.dayLongs || {})) {
-      if (pos && pos.shares > 0) {
-        pnl += pos.shares * (this.state.prices[stockId] || 0) - pos.costBasisLocked;
-      }
+    for (const stockId of Object.keys(this.state.dayLongs || {})) {
+      const v = this.getDayLongValuation(stockId);
+      if (v) pnl += v.pnl;
     }
     return Math.round(pnl);
   }
@@ -1548,17 +1601,14 @@ class TwStockGameEngine {
 
   getShortUnrealizedPnL() {
     let pnl = 0;
-    const sumMap = (map) => {
-      if (!map) return;
-      for (const [stockId, pos] of Object.entries(map)) {
-        if (pos && pos.shares > 0) {
-          const curLiability = pos.shares * (this.state.prices[stockId] || 0);
-          pnl += pos.proceedsLocked - curLiability;
-        }
-      }
-    };
-    sumMap(this.state.dayShorts);
-    sumMap(this.state.borrowShorts);
+    for (const stockId of Object.keys(this.state.dayShorts || {})) {
+      const v = this.getShortValuation(stockId, 'day');
+      if (v) pnl += v.pnl;
+    }
+    for (const stockId of Object.keys(this.state.borrowShorts || {})) {
+      const v = this.getShortValuation(stockId, 'borrow');
+      if (v) pnl += v.pnl;
+    }
     return Math.round(pnl);
   }
 
@@ -2294,6 +2344,8 @@ class TwStockGameEngine {
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
     const taxRate = getAssetSellTaxRate(stock, true);
     const estCloseTax = Math.round(subtotal * taxRate);
+    const estCloseFee = fee;
+    const estRoundTripCost = fee + estCloseFee + estCloseTax;
     const costLocked = subtotal + fee;
 
     const availMargin = this.getShortMarginAvailable();
@@ -2305,13 +2357,15 @@ class TwStockGameEngine {
         subtotal,
         fee,
         taxRate,
+        estCloseFee,
         estCloseTax,
+        estRoundTripCost,
         costLocked,
         reason: `超出當沖信用額度（尚餘可用額度 ${formatCurrency(availMargin)}）`,
       };
     }
 
-    return { valid: true, qty, price, subtotal, fee, taxRate, estCloseTax, costLocked };
+    return { valid: true, qty, price, subtotal, fee, taxRate, estCloseFee, estCloseTax, estRoundTripCost, costLocked };
   }
 
   dayTradeLongBuy(stockId, shares) {
@@ -2342,7 +2396,7 @@ class TwStockGameEngine {
       name: stock.name,
       qty: preview.qty,
       price: preview.price,
-      total: preview.subtotal,
+      total: preview.costLocked,
       pnl: null,
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
@@ -2509,6 +2563,8 @@ class TwStockGameEngine {
     const fee = Math.max(MIN_FEE, Math.round(subtotal * FEE_RATE));
     const taxRate = getAssetSellTaxRate(stock, mode === 'day');
     const tax = Math.round(subtotal * taxRate);
+    const estCoverFee = fee;
+    const estRoundTripCost = fee + tax + estCoverFee;
     const lockedProceeds = Math.max(0, subtotal - fee - tax);
 
     if (mode === 'borrow') {
@@ -2522,6 +2578,8 @@ class TwStockGameEngine {
           fee,
           tax,
           taxRate,
+          estCoverFee,
+          estRoundTripCost,
           lockedProceeds,
           reason: `借券庫存不足（目前僅借得 ${avail.toLocaleString()} 股，請先至「NPC 券商」申請整張借券）`,
         };
@@ -2538,12 +2596,14 @@ class TwStockGameEngine {
         fee,
         tax,
         taxRate,
+        estCoverFee,
+        estRoundTripCost,
         lockedProceeds,
         reason: `超出放空保證金額度（尚餘可空市值 ${formatCurrency(availMargin)}）`,
       };
     }
 
-    return { valid: true, qty, price, subtotal, fee, tax, taxRate, lockedProceeds };
+    return { valid: true, qty, price, subtotal, fee, tax, taxRate, estCoverFee, estRoundTripCost, lockedProceeds };
   }
 
   dayTradeShortSell(stockId, shares) {
@@ -2573,7 +2633,7 @@ class TwStockGameEngine {
       name: stock.name,
       qty: preview.qty,
       price: preview.price,
-      total: preview.subtotal,
+      total: preview.lockedProceeds,
       pnl: null,
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();
@@ -2618,7 +2678,7 @@ class TwStockGameEngine {
       name: stock.name,
       qty: preview.qty,
       price: preview.price,
-      total: preview.subtotal,
+      total: preview.lockedProceeds,
       pnl: null,
     });
     if (this.state.tradeLog.length > 80) this.state.tradeLog.pop();

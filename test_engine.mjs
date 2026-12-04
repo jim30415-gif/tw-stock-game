@@ -614,4 +614,54 @@ for (let i = 0; i < 50; i++) {
 assert.ok(eng17._getRumorTrueProb() <= 0.05 && harvestFalseCount >= 40, '收割期小道消息應幾乎全為假消息');
 console.log(`✅ 21. 韭留美模式（無限借錢借券、前期養肥、靜默收割：假消息率 ${((1 - eng17._getRumorTrueProb()) * 100).toFixed(0)}%、買就跌／賣空就漲）驗證通過`);
 
-console.log('🎉 所有核心規則與改版功能測試（21/21）全數通過！');
+// 22. 驗證當沖做多、當沖放空與借券放空「顯示浮盈損益（含平倉費／稅）與實際平倉損益、淨資產、成交紀錄 1 元不差」
+const eng18 = new TwStockGameEngine(dataLib);
+eng18.createNewGame();
+eng18.startTradingDay();
+
+// 22a. 當沖做多（涵蓋個股 0.15% 稅、ETF 0.1% 稅、美債 0% 稅）
+for (const aid of ['shipping', 'etf_tw', 'ustbond']) {
+  assert.equal(eng18.dayTradeLongBuy(aid, 2000).ok, true, `應可當沖做多 ${aid}`);
+  eng18.stepMinutes(5);
+  const dv = eng18.getDayLongValuation(aid);
+  const netBefore = eng18.getNetAssets();
+  const openLog = eng18.state.tradeLog[0];
+  const closeRes = eng18.dayTradeLongSell(aid, 2000);
+  assert.equal(closeRes.ok, true, `應可平倉當沖多單 ${aid}`);
+  const closeLog = eng18.state.tradeLog[0];
+  assert.equal(closeRes.realized, dv.pnl, `當沖多單 ${aid} 顯示損益必須與實際沖銷損益 1 元不差`);
+  assert.equal(eng18.getNetAssets(), netBefore, `當沖多單 ${aid} 平倉前後總淨資產必須完全一致`);
+  assert.equal(closeLog.total - openLog.total, closeRes.realized, `當沖多單 ${aid} 成交紀錄平倉實收 - 建倉成本必須等於實現損益`);
+}
+
+// 22b. 當沖放空（涵蓋個股、ETF、美債）
+for (const aid of ['food', 'gold', 'ustbond']) {
+  assert.equal(eng18.dayTradeShortSell(aid, 2000).ok, true, `應可當沖放空 ${aid}`);
+  eng18.stepMinutes(5);
+  const sv = eng18.getShortValuation(aid, 'day');
+  const netBefore = eng18.getNetAssets();
+  const openLog = eng18.state.tradeLog[0];
+  const coverRes = eng18.dayTradeCover(aid, 2000);
+  assert.equal(coverRes.ok, true, `應可回補當沖空單 ${aid}`);
+  const coverLog = eng18.state.tradeLog[0];
+  assert.equal(coverRes.realized, sv.pnl, `當沖空單 ${aid} 顯示損益必須與實際回補損益 1 元不差`);
+  assert.equal(eng18.getNetAssets(), netBefore, `當沖空單 ${aid} 回補前後總淨資產必須完全一致`);
+  assert.equal(openLog.total - coverLog.total, coverRes.realized, `當沖空單 ${aid} 成交紀錄放空實收 - 回補成本必須等於實現損益`);
+}
+
+// 22c. 借券留倉放空
+assert.equal(eng18.borrowSharesFromBroker('semi', 1000).ok, true);
+assert.equal(eng18.borrowShortSell('semi', 1000).ok, true);
+eng18.stepMinutes(5);
+const bv = eng18.getShortValuation('semi', 'borrow');
+const netBeforeBorrow = eng18.getNetAssets();
+const openBorrowLog = eng18.state.tradeLog[0];
+const coverBorrowRes = eng18.borrowShortCover('semi', 1000);
+assert.equal(coverBorrowRes.ok, true);
+const coverBorrowLog = eng18.state.tradeLog[0];
+assert.equal(coverBorrowRes.realized, bv.pnl, '借券空單顯示損益必須與實際買回還券損益 1 元不差');
+assert.equal(eng18.getNetAssets(), netBeforeBorrow, '借券空單回補前後總淨資產必須完全一致');
+assert.equal(openBorrowLog.total - coverBorrowLog.total, coverBorrowRes.realized, '借券空單成交紀錄差額必須等於實現損益');
+console.log('✅ 22. 當沖做多／當沖放空／借券放空顯示損益、總淨資產與成交紀錄 1 元不差完全對齊驗證通過');
+
+console.log('🎉 所有核心規則與改版功能測試（22/22）全數通過！');

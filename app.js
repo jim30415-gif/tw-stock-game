@@ -1213,17 +1213,20 @@
       }
       const dl = (s.dayLongs || {})[stId];
       if (dl && dl.shares > 0) {
-        const pnl = Math.round(dl.shares * price - dl.costBasisLocked);
+        const dv = engine.getDayLongValuation(stId);
+        const pnl = dv ? dv.pnl : 0;
         parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-up-soft font-semibold tabular-nums">⚡沖多 ${fmtLots(dl.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
       }
       const ds = s.dayShorts[stId];
       if (ds && ds.shares > 0) {
-        const pnl = Math.round(ds.proceedsLocked - ds.shares * price);
+        const sv = engine.getShortValuation(stId, 'day');
+        const pnl = sv ? sv.pnl : 0;
         parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-short-soft font-semibold tabular-nums">⚡沖空 ${fmtLots(ds.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
       }
       const bs = s.borrowShorts[stId];
       if (bs && bs.shares > 0) {
-        const pnl = Math.round(bs.proceedsLocked - bs.shares * price);
+        const bv = engine.getShortValuation(stId, 'borrow');
+        const pnl = bv ? bv.pnl : 0;
         parts.push(`<span class="text-xs px-1.5 py-0.2 rounded tw-short-soft font-semibold tabular-nums">🔻券空 ${fmtLots(bs.shares)} (${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span>`);
       }
       const bp = s.borrowedPool[stId];
@@ -1534,12 +1537,14 @@
 
     let dayLongCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖多單</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖多單</div></div>`;
     if (dayLong && dayLong.shares > 0) {
-      const pnl = Math.round(dayLong.shares * price - dayLong.costBasisLocked);
+      const dv = engine.getDayLongValuation(stId);
+      const pnl = dv ? dv.pnl : 0;
+      const pnlPct = dv ? dv.pnlPct : 0;
       dayLongCard = `
         <div class="p-3 rounded-xl bg-[var(--card)] border border-rose-500/50 text-xs flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="tw-up font-bold">⚡ 當沖多單・均多 ${formatTwsePrice(dayLong.avgPrice)}</div>
-            <div class="font-extrabold font-mono mt-0.5">${dayLong.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+            <div class="tw-up font-bold">⚡ 當沖多單・均多 ${formatTwsePrice(dayLong.avgPrice)} <span class="text-[11px] font-normal text-[var(--muted-foreground)]">已計平倉稅費</span></div>
+            <div class="font-extrabold font-mono mt-0.5">${dayLong.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)}・${formatPct(pnlPct)})</span></div>
           </div>
           <button id="btn-close-day-long-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">全部沖銷</button>
         </div>`;
@@ -1547,12 +1552,14 @@
 
     let dayShortCard = `<div class="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs"><div class="text-[var(--muted-foreground)]">⚡ 當沖空單 (免借券)</div><div class="font-semibold mt-0.5 text-[var(--muted-foreground)]">無未平倉當沖空單</div></div>`;
     if (dayShort && dayShort.shares > 0) {
-      const pnl = Math.round(dayShort.proceedsLocked - dayShort.shares * price);
+      const sv = engine.getShortValuation(stId, 'day');
+      const pnl = sv ? sv.pnl : 0;
+      const pnlPct = sv ? sv.pnlPct : 0;
       dayShortCard = `
         <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/50 text-xs flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="text-amber-500 font-bold">⚡ 當沖空單・均空 ${formatTwsePrice(dayShort.avgPrice)}</div>
-            <div class="font-extrabold font-mono mt-0.5">${dayShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+            <div class="text-amber-500 font-bold">⚡ 當沖空單・均空 ${formatTwsePrice(dayShort.avgPrice)} <span class="text-[11px] font-normal text-[var(--muted-foreground)]">已計回補費</span></div>
+            <div class="font-extrabold font-mono mt-0.5">${dayShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)}・${formatPct(pnlPct)})</span></div>
           </div>
           <button id="btn-cover-day-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">全部回補</button>
         </div>`;
@@ -1567,12 +1574,14 @@
         <button id="btn-strip-go-broker" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] shrink-0">去借券</button>
       </div>`;
     if (borrowShort && borrowShort.shares > 0) {
-      const pnl = Math.round(borrowShort.proceedsLocked - borrowShort.shares * price);
+      const bv = engine.getShortValuation(stId, 'borrow');
+      const pnl = bv ? bv.pnl : 0;
+      const pnlPct = bv ? bv.pnlPct : 0;
       borrowCard = `
         <div class="p-3 rounded-xl bg-[var(--card)] border border-amber-500/50 text-xs flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="text-amber-500 font-bold">🔻 借券空單・均空 ${formatTwsePrice(borrowShort.avgPrice)}</div>
-            <div class="font-extrabold font-mono mt-0.5">${borrowShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)})</span></div>
+            <div class="text-amber-500 font-bold">🔻 借券空單・均空 ${formatTwsePrice(borrowShort.avgPrice)} <span class="text-[11px] font-normal text-[var(--muted-foreground)]">已計回補費</span></div>
+            <div class="font-extrabold font-mono mt-0.5">${borrowShort.shares.toLocaleString()} 股 <span class="${twColorClass(pnl)}">(${pnl >= 0 ? '+' : ''}${formatCurrency(pnl)}・${formatPct(pnlPct)})</span></div>
           </div>
           <button id="btn-cover-borrow-all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">買回還券</button>
         </div>`;
@@ -1957,8 +1966,8 @@
       previewEl.innerHTML =
         p.subtotal !== undefined
           ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">當沖做多股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
-             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">買進手續費 / 平倉稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee)} / ≈ ${formatCurrency(p.estCloseTax)}</span></div>
-             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>鎖定當沖多單成本</span><span class="font-mono tabular-nums">${formatCurrency(p.costLocked)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">買費 + 賣費 + 平倉稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">≈ ${formatCurrency(p.estRoundTripCost)}</span></div>
+             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>鎖定當沖多單成本（含買費）</span><span class="font-mono tabular-nums">${formatCurrency(p.costLocked)}</span></div>
              ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
           : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
       submitBtn.textContent = p.locked ? '🔒 漲停鎖死・暫停買進' : `⚡ 當沖做多 ${st.name} ${shares.toLocaleString()} 股`;
@@ -1972,8 +1981,8 @@
       previewEl.innerHTML =
         p.subtotal !== undefined
           ? `<div class="flex justify-between text-xs"><span class="text-[var(--muted-foreground)]">放空股數 / 名目市值</span><span class="font-mono tabular-nums">${shares.toLocaleString()}股 / ${formatCurrency(p.subtotal)}</span></div>
-             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">手續費 + 交易稅 (${fmtTaxLabel(p.taxRate)})</span><span class="font-mono tabular-nums">${formatCurrency(p.fee + p.tax)}</span></div>
-             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>圈存空單擔保款</span><span class="font-mono tabular-nums">${formatCurrency(p.lockedProceeds)}</span></div>
+             <div class="flex justify-between text-xs mt-1"><span class="text-[var(--muted-foreground)]">賣費 + 交易稅 (${fmtTaxLabel(p.taxRate)}) + 回補費</span><span class="font-mono tabular-nums">≈ ${formatCurrency(p.estRoundTripCost)}</span></div>
+             <div class="flex justify-between text-xs font-bold mt-1.5 pt-1.5 border-t border-[var(--card-border)]"><span>圈存空單擔保款（已扣賣費與稅）</span><span class="font-mono tabular-nums">${formatCurrency(p.lockedProceeds)}</span></div>
              ${!p.valid ? `<div class="text-xs text-[var(--error)] mt-1">${p.reason}</div>` : ''}`
           : `<div class="text-xs ${p.locked ? 'text-[var(--error)] font-bold' : 'text-[var(--muted-foreground)]'}">${p.reason}</div>`;
       submitBtn.textContent = p.locked

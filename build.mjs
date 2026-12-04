@@ -112,16 +112,78 @@ const finalHtml = tpl
     () => `<script>\n${safeJs}\n</script>`
   );
 
-// 同時輸出 dist/index.html（供 Vercel 乾淨發佈，不暴露原始碼）與根目錄 index.html
+// 1. 輸出完整獨立應用至 dist/（供 Vercel 乾淨發佈並自動注入 GOOGLE_CLIENT_ID）
 const distDir = path.join(dir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
 fs.writeFileSync(path.join(distDir, 'index.html'), finalHtml, 'utf8');
-fs.writeFileSync(path.join(dir, 'index.html'), finalHtml, 'utf8');
 for (const staticPage of ['privacy.html', 'terms.html']) {
   const srcPath = path.join(dir, staticPage);
   if (fs.existsSync(srcPath)) {
     fs.copyFileSync(srcPath, path.join(distDir, staticPage));
   }
 }
-console.log(`Built standalone index.html & dist/index.html (${finalHtml.length} bytes)`);
+
+// 2. 根目錄 index.html（供 GitHub Pages 載入）自動導向正式 Vercel 網址，集中單一網域與 Google OAuth 來源
+const CANONICAL_VERCEL_URL = 'https://tw-stock-game.vercel.app/';
+const ghPagesRedirectHtml = `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>少年股神 — 正在前往正式網站</title>
+  <link rel="canonical" href="${CANONICAL_VERCEL_URL}" />
+  <meta http-equiv="refresh" content="0; url=${CANONICAL_VERCEL_URL}" />
+  <script>
+    (function () {
+      var target = ${JSON.stringify(CANONICAL_VERCEL_URL)} + (window.location.search || '') + (window.location.hash || '');
+      window.location.replace(target);
+    })();
+  </script>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 30% 15%, #0f254a 0%, #071122 65%);
+      color: #eef4fc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      text-align: center;
+      padding: 24px;
+    }
+    .card {
+      background: #0e1c36;
+      border: 1px solid #253d6a;
+      border-radius: 18px;
+      padding: 28px 32px;
+      max-width: 420px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 8px; font-size: 22px; font-weight: 900; font-style: italic; }
+    p { margin: 0 0 18px; font-size: 13.5px; color: #94a9c9; }
+    a {
+      display: inline-block;
+      padding: 10px 22px;
+      border-radius: 999px;
+      background: #eef4fc;
+      color: #071122;
+      font-weight: 800;
+      font-size: 14px;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>少年股神</h1>
+    <p>正在自動為您導向正式版網站…</p>
+    <a href="${CANONICAL_VERCEL_URL}">立即前往正式版 →</a>
+  </main>
+</body>
+</html>
+`;
+fs.writeFileSync(path.join(dir, 'index.html'), ghPagesRedirectHtml, 'utf8');
+console.log(`Built dist/index.html (${finalHtml.length} bytes) & GitHub Pages redirect index.html -> ${CANONICAL_VERCEL_URL}`);
+
 

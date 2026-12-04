@@ -2,7 +2,7 @@
 
 虛擬台灣歷史股票交易模擬網頁遊戲（繁體中文），支援手機與桌面瀏覽器即開即玩。
 
-👉 **線上遊玩**：https://jim30415-gif.github.io/tw-stock-game/
+👉 **線上遊玩**：https://tw-stock-game.vercel.app/（GitHub Pages 舊網址會自動導向此處）
 
 ## 遊戲特色
 

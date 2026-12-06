@@ -2,80 +2,133 @@
 // 《少年股神》視覺圖表與台灣警察執勤動畫模組（純 Canvas 2D，支援亮暗主題即時同步）
 // ============================================================================
 
+let _cachedThemeKey = null;
+let _cachedThemeColors = null;
+
 function isLightTheme() {
   return document.documentElement.classList.contains('light');
 }
 
+function invalidateThemeCache() {
+  _cachedThemeKey = null;
+  _cachedThemeColors = null;
+}
+
 function getThemeColors() {
   const light = isLightTheme();
+  const key = light ? 'light' : 'dark';
+  if (_cachedThemeColors && _cachedThemeKey === key) {
+    return _cachedThemeColors;
+  }
   const cs = getComputedStyle(document.documentElement);
   const fg = cs.getPropertyValue('--foreground').trim() || (light ? '#0f172a' : '#f1f5f9');
-  const muted = cs.getPropertyValue('--muted-foreground').trim() || (light ? '#64748b' : '#94a3b8');
-  const border = cs.getPropertyValue('--border').trim() || (light ? '#e2e8f0' : '#334155');
+  const muted = cs.getPropertyValue('--muted-foreground').trim() || (light ? '#475569' : '#94a3b8');
+  const border = cs.getPropertyValue('--border').trim() || (light ? '#cbd5e1' : '#334155');
   const card = cs.getPropertyValue('--card').trim() || (light ? '#ffffff' : '#111827');
 
-  return {
+  _cachedThemeKey = key;
+  _cachedThemeColors = {
     light,
     fg,
     muted,
     border,
     card,
-    grid: light ? 'rgba(15, 23, 42, 0.08)' : 'rgba(248, 250, 252, 0.08)',
-    // 台股標準：紅漲綠跌
+    grid: light ? 'rgba(15, 23, 42, 0.13)' : 'rgba(248, 250, 252, 0.08)',
+    // 台股標準：紅漲綠跌（淺色模式加深以達 WCAG AA 清晰度）
     up: light ? '#dc2626' : '#f87171',
     upFill: light ? 'rgba(220, 38, 38, 0.14)' : 'rgba(248, 113, 113, 0.18)',
+    upVol: light ? 'rgba(220, 38, 38, 0.28)' : 'rgba(248, 113, 113, 0.26)',
     down: light ? '#15803d' : '#4ade80',
     downFill: light ? 'rgba(21, 128, 61, 0.14)' : 'rgba(74, 222, 128, 0.18)',
+    downVol: light ? 'rgba(21, 128, 61, 0.28)' : 'rgba(74, 222, 128, 0.26)',
     flat: muted,
-    avgLine: light ? '#d97706' : '#fbbf24',
-    ma5: light ? '#d97706' : '#fbbf24',
-    ma20: light ? '#0284c7' : '#38bdf8',
-    refLine: light ? 'rgba(100, 116, 139, 0.55)' : 'rgba(148, 163, 184, 0.55)',
-    volBar: light ? 'rgba(100, 116, 139, 0.25)' : 'rgba(148, 163, 184, 0.26)',
-    crosshair: light ? 'rgba(15, 23, 42, 0.35)' : 'rgba(248, 250, 252, 0.35)',
+    avgLine: light ? '#b45309' : '#fbbf24',
+    ma5: light ? '#b45309' : '#fbbf24',
+    ma20: light ? '#0369a1' : '#38bdf8',
+    refLine: light ? 'rgba(71, 85, 105, 0.58)' : 'rgba(148, 163, 184, 0.55)',
+    volBar: light ? 'rgba(71, 85, 105, 0.28)' : 'rgba(148, 163, 184, 0.26)',
+    crosshair: light ? 'rgba(15, 23, 42, 0.42)' : 'rgba(248, 250, 252, 0.35)',
+    tipShadow: light ? 'rgba(15, 23, 42, 0.16)' : 'rgba(0, 0, 0, 0.42)',
   };
+  return _cachedThemeColors;
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function formatChartAxisPrice(val, isIndex) {
+  if (!Number.isFinite(val)) return '--';
+  const abs = Math.abs(val);
+  if (abs >= 1000000) return `${(val / 1000000).toFixed(1)}M`;
+  if (abs >= 100000) return `${(val / 1000).toFixed(1)}K`;
+  if (isIndex) return Math.round(val).toLocaleString();
+  return typeof formatTwsePrice === 'function' ? formatTwsePrice(val) : val.toFixed(1);
 }
 
 function setupHiDpiCanvas(canvas) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
   const rect = canvas.getBoundingClientRect();
-  const w = Math.max(100, Math.floor(rect.width));
-  const h = Math.max(60, Math.floor(rect.height));
-  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
+  if (!rect || rect.width < 1 || rect.height < 1) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = rect.width;
+  const h = rect.height;
+  const targetW = Math.max(1, Math.round(w * dpr));
+  const targetH = Math.max(1, Math.round(h * dpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
   const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!ctx) return null;
+  ctx.setTransform(targetW / w, 0, 0, targetH / h, 0, 0);
   return { ctx, w, h };
 }
 
 // ---------------- 1. 當日即時分時走勢圖（含昨收參考線、均價線、量能柱與十字查價） ----------------
 
 function drawIntradayChart(canvas, opts) {
-  const { prices, volumes, prevClose, currentMinute, hoverIndex, isIndex } = opts;
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const setup = setupHiDpiCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
   const C = getThemeColors();
-
   ctx.clearRect(0, 0, w, h);
 
+  const { prices, volumes, prevClose, currentMinute, hoverIndex, isIndex } = opts || {};
+  if (!Array.isArray(prices) || prices.length === 0 || !Number.isFinite(prevClose) || prevClose <= 0) return;
+
+  const hasVolumes = !isIndex && Array.isArray(volumes) && volumes.length > 0;
   const padL = 10;
   const padR = 64;
   const padT = 16;
   const padB = 26;
-  const volH = Math.max(32, Math.floor((h - padT - padB) * 0.22));
-  const chartW = w - padL - padR;
-  const chartH = h - padT - padB - volH - 8;
+  const volH = hasVolumes ? Math.max(24, Math.floor((h - padT - padB) * 0.22)) : 0;
+  const volGap = hasVolumes ? 8 : 0;
+  const chartW = Math.max(40, w - padL - padR);
+  const chartH = Math.max(24, h - padT - padB - volH - volGap);
   const totalSlots = 270;
 
-  const visibleCount = Math.min(prices.length, Math.max(1, currentMinute + 1));
+  const safeCurMin = Number.isFinite(currentMinute) ? Math.floor(currentMinute) : 0;
+  const visibleCount = Math.min(prices.length, Math.max(1, safeCurMin + 1));
 
   // 計算對稱價格區間（以昨收為中心或完整包覆今日高低點）
   let maxP = prevClose;
   let minP = prevClose;
   for (let i = 0; i < visibleCount; i++) {
-    if (prices[i] > maxP) maxP = prices[i];
-    if (prices[i] < minP) minP = prices[i];
+    const p = prices[i];
+    if (!Number.isFinite(p)) continue;
+    if (p > maxP) maxP = p;
+    if (p < minP) minP = p;
   }
   const maxDev = Math.max(
     Math.abs(maxP - prevClose),
@@ -83,7 +136,7 @@ function drawIntradayChart(canvas, opts) {
     prevClose * (isIndex ? 0.008 : 0.025)
   );
   const yMax = prevClose + maxDev * 1.15;
-  const yMin = Math.max(0.5, prevClose - maxDev * 1.15);
+  const yMin = Math.max(0.01, Math.min(prevClose * 0.99, prevClose - maxDev * 1.15));
 
   const xOf = (idx) => padL + (idx / totalSlots) * chartW;
   const yOf = (p) => padT + ((yMax - p) / Math.max(1e-6, yMax - yMin)) * chartH;
@@ -106,7 +159,7 @@ function drawIntradayChart(canvas, opts) {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const lbl = isIndex ? Math.round(lvl).toLocaleString() : formatTwsePrice(lvl);
+    const lbl = formatChartAxisPrice(lvl, isIndex);
     ctx.fillStyle = idx < 2 ? C.up : idx > 2 ? C.down : C.muted;
     ctx.fillText(lbl, padL + chartW + 6, y);
   });
@@ -137,84 +190,111 @@ function drawIntradayChart(canvas, opts) {
     ctx.strokeStyle = C.grid;
     ctx.lineWidth = 1;
     ctx.moveTo(x, padT);
-    ctx.lineTo(x, padT + chartH + volH + 8);
+    ctx.lineTo(x, padT + chartH + volH + volGap);
     ctx.stroke();
     const clampedX = Math.max(padL + 18, Math.min(padL + chartW - 18, x));
     ctx.fillText(tt.label, clampedX, h - 18);
   });
 
   // 成交量柱狀圖（若非純大盤指數）
-  if (volumes && volumes.length > 0) {
+  if (hasVolumes) {
     let maxV = 1;
     for (let i = 0; i < visibleCount; i++) {
-      if (volumes[i] > maxV) maxV = volumes[i];
+      const vv = Number(volumes[i]) || 0;
+      if (vv > maxV) maxV = vv;
     }
-    const volBaseY = padT + chartH + 8 + volH;
+    const volBaseY = padT + chartH + volGap + volH;
     const barW = Math.max(1.5, chartW / totalSlots - 0.6);
     for (let i = 0; i < visibleCount; i++) {
-      const vh = (volumes[i] / maxV) * (volH - 4);
-      const isUpBar = i === 0 ? prices[i] >= prevClose : prices[i] >= prices[i - 1];
-      ctx.fillStyle = isUpBar ? C.upFill : C.downFill;
+      const vv = Number(volumes[i]) || 0;
+      if (vv <= 0) continue;
+      const vh = (vv / maxV) * (volH - 4);
+      const curP = Number.isFinite(prices[i]) ? prices[i] : prevClose;
+      const prevP = i === 0 ? prevClose : Number.isFinite(prices[i - 1]) ? prices[i - 1] : prevClose;
+      const isUpBar = curP >= prevP;
+      ctx.fillStyle = isUpBar ? C.upVol : C.downVol;
       ctx.fillRect(xOf(i) - barW / 2, volBaseY - vh, barW, vh);
     }
   }
 
-  // 繪製分時走勢填色區與線條（依高於/低於昨收動態套用紅/綠裁切區！）
+  // 繪製分時走勢填色區與線條（依高於/低於昨收動態套用紅/綠裁切區；平盤時以單色繪製避免上下分裂）
   const refY = yOf(prevClose);
+  const allFlat = Math.abs(maxP - prevClose) < 1e-9 && Math.abs(minP - prevClose) < 1e-9;
   if (visibleCount >= 1) {
-    const drawArea = (clipTop, clipBottom, fillColor, strokeColor) => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(padL, clipTop, chartW, Math.max(0, clipBottom - clipTop));
-      ctx.clip();
-
-      // 面積填色
-      ctx.beginPath();
-      ctx.moveTo(xOf(0), refY);
-      for (let i = 0; i < visibleCount; i++) {
-        ctx.lineTo(xOf(i), yOf(prices[i]));
-      }
-      ctx.lineTo(xOf(visibleCount - 1), refY);
-      ctx.closePath();
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-
-      // 走勢主線
+    if (allFlat) {
       ctx.beginPath();
       for (let i = 0; i < visibleCount; i++) {
         const x = xOf(i);
-        const y = yOf(prices[i]);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        if (i === 0) ctx.moveTo(x, refY);
+        else ctx.lineTo(x, refY);
       }
-      ctx.strokeStyle = strokeColor;
+      ctx.strokeStyle = C.flat;
       ctx.lineWidth = 2;
-      ctx.lineJoin = 'round';
       ctx.stroke();
+    } else {
+      const drawArea = (clipTop, clipBottom, fillColor, strokeColor) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padL, clipTop, chartW, Math.max(0, clipBottom - clipTop));
+        ctx.clip();
 
-      ctx.restore();
-    };
+        // 面積填色
+        ctx.beginPath();
+        ctx.moveTo(xOf(0), refY);
+        for (let i = 0; i < visibleCount; i++) {
+          const p = Number.isFinite(prices[i]) ? prices[i] : prevClose;
+          ctx.lineTo(xOf(i), yOf(p));
+        }
+        ctx.lineTo(xOf(visibleCount - 1), refY);
+        ctx.closePath();
+        ctx.fillStyle = fillColor;
+        ctx.fill();
 
-    drawArea(padT - 2, refY, C.upFill, C.up);
-    drawArea(refY, padT + chartH + 2, C.downFill, C.down);
+        // 走勢主線
+        ctx.beginPath();
+        for (let i = 0; i < visibleCount; i++) {
+          const p = Number.isFinite(prices[i]) ? prices[i] : prevClose;
+          const x = xOf(i);
+          const y = yOf(p);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        ctx.restore();
+      };
+
+      drawArea(padT - 2, refY, C.upFill, C.up);
+      drawArea(refY, padT + chartH + 2, C.downFill, C.down);
+    }
 
     // 均價線 (VWAP)
     if (!isIndex && visibleCount >= 2) {
       ctx.beginPath();
       let cumPV = 0;
       let cumV = 0;
+      let started = false;
       for (let i = 0; i < visibleCount; i++) {
-        const v = (volumes && volumes[i]) || 1;
-        cumPV += prices[i] * v;
+        const p = prices[i];
+        if (!Number.isFinite(p)) continue;
+        const v = hasVolumes && Number.isFinite(volumes[i]) && volumes[i] >= 0 ? volumes[i] : 1;
+        cumPV += p * v;
         cumV += v;
-        const avg = cumPV / cumV;
+        const avg = cumV > 0 ? cumPV / cumV : p;
         const x = xOf(i);
         const y = yOf(avg);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
       }
       ctx.strokeStyle = C.avgLine;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.3;
       ctx.setLineDash([3, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -222,19 +302,21 @@ function drawIntradayChart(canvas, opts) {
 
     // 最新價閃亮圓點
     const lastIdx = visibleCount - 1;
+    const lastP = Number.isFinite(prices[lastIdx]) ? prices[lastIdx] : prevClose;
     const lx = xOf(lastIdx);
-    const ly = yOf(prices[lastIdx]);
-    const dotCol = prices[lastIdx] > prevClose ? C.up : prices[lastIdx] < prevClose ? C.down : C.flat;
+    const ly = yOf(lastP);
+    const dotCol = lastP > prevClose ? C.up : lastP < prevClose ? C.down : C.flat;
     ctx.beginPath();
     ctx.arc(lx, ly, 4, 0, Math.PI * 2);
     ctx.fillStyle = dotCol;
     ctx.fill();
   }
 
-  // 滑鼠懸停十字查價線
+  // 滑鼠／觸控懸停十字查價線
   if (hoverIndex !== null && hoverIndex !== undefined && hoverIndex >= 0 && hoverIndex < visibleCount) {
-    const hx = xOf(hoverIndex);
     const hp = prices[hoverIndex];
+    if (!Number.isFinite(hp)) return;
+    const hx = xOf(hoverIndex);
     const hy = yOf(hp);
 
     ctx.beginPath();
@@ -242,25 +324,32 @@ function drawIntradayChart(canvas, opts) {
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.moveTo(hx, padT);
-    ctx.lineTo(hx, padT + chartH + volH + 8);
+    ctx.lineTo(hx, padT + chartH + volH + volGap);
     ctx.moveTo(padL, hy);
     ctx.lineTo(padL + chartW, hy);
     ctx.stroke();
     ctx.setLineDash([]);
 
     const pct = ((hp - prevClose) / prevClose) * 100;
-    const tipText = `${formatMinuteToClock(hoverIndex)}  ${isIndex ? hp.toFixed(1) : formatTwsePrice(hp)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+    const clockStr = typeof formatMinuteToClock === 'function' ? formatMinuteToClock(hoverIndex) : `${hoverIndex}m`;
+    const priceStr = isIndex ? hp.toFixed(1) : formatChartAxisPrice(hp, false);
+    const tipText = `${clockStr}  ${priceStr} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
     ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const tw = ctx.measureText(tipText).width + 16;
+    const tw = Math.min(chartW - 8, ctx.measureText(tipText).width + 16);
     const tx = hx + tw + 12 < padL + chartW ? hx + 8 : Math.max(padL + 4, hx - tw - 8);
     const ty = padT + 4;
 
+    ctx.save();
+    ctx.shadowColor = C.tipShadow;
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
     ctx.fillStyle = C.card;
     ctx.strokeStyle = C.border;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(tx, ty, tw, 24, 6);
+    drawRoundedRectPath(ctx, tx, ty, tw, 24, 6);
     ctx.fill();
+    ctx.restore();
     ctx.stroke();
 
     ctx.fillStyle = hp > prevClose ? C.up : hp < prevClose ? C.down : C.fg;
@@ -273,45 +362,87 @@ function drawIntradayChart(canvas, opts) {
 // ---------------- 2. 歷史日 K 線圖（紅漲綠跌 K 棒 + MA5 / MA20 + 成交量） ----------------
 
 function drawKlineChart(canvas, opts) {
-  const { history, todayCandle, hoverIndex, isIndex } = opts;
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const { history, todayCandle, hoverIndex, isIndex } = opts || {};
+  const surface = setupHiDpiCanvas(canvas);
+  if (!surface) return;
+  const { ctx, w, h } = surface;
   const C = getThemeColors();
   ctx.clearRect(0, 0, w, h);
 
-  const data = todayCandle ? [...history, todayCandle] : history.slice();
-  const visible = data.slice(-55);
+  const baseHist = Array.isArray(history) ? history : [];
+  const rawData = todayCandle ? [...baseHist, todayCandle] : baseHist.slice();
+  const data = rawData.filter(
+    (c) =>
+      c &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close)
+  );
+  if (data.length === 0) return;
+
+  // 在切片前先以完整歷史序列計算 MA5 與 MA20，避免視窗左端均線缺口
+  const calcMA = (period) => {
+    const out = new Array(data.length).fill(null);
+    let rolling = 0;
+    for (let i = 0; i < data.length; i++) {
+      rolling += data[i].close;
+      if (i >= period) rolling -= data[i - period].close;
+      if (i >= period - 1) out[i] = rolling / period;
+    }
+    return out;
+  };
+  const fullMa5 = calcMA(5);
+  const fullMa20 = calcMA(20);
+
+  const startIdx = Math.max(0, data.length - 55);
+  const visible = data.slice(startIdx);
+  const visMa5 = fullMa5.slice(startIdx);
+  const visMa20 = fullMa20.slice(startIdx);
   if (visible.length === 0) return;
 
+  const hasVolume = !isIndex && visible.some((c) => Number.isFinite(c.volume) && c.volume > 0);
   const padL = 10;
   const padR = 64;
   const padT = 22;
   const padB = 26;
-  const volH = isIndex ? 0 : Math.max(30, Math.floor((h - padT - padB) * 0.22));
-  const chartW = w - padL - padR;
-  const chartH = h - padT - padB - volH - (isIndex ? 0 : 8);
+  const volGap = hasVolume ? 8 : 0;
+  const volH = hasVolume ? Math.max(30, Math.floor((h - padT - padB) * 0.22)) : 0;
+  const chartW = Math.max(40, w - padL - padR);
+  const chartH = Math.max(36, h - padT - padB - volH - volGap);
 
   let maxP = -Infinity;
   let minP = Infinity;
   let maxV = 1;
-  visible.forEach((c) => {
+  visible.forEach((c, i) => {
     if (c.high > maxP) maxP = c.high;
     if (c.low < minP) minP = c.low;
-    if (c.volume && c.volume > maxV) maxV = c.volume;
+    if (visMa5[i] !== null) {
+      if (visMa5[i] > maxP) maxP = visMa5[i];
+      if (visMa5[i] < minP) minP = visMa5[i];
+    }
+    if (visMa20[i] !== null) {
+      if (visMa20[i] > maxP) maxP = visMa20[i];
+      if (visMa20[i] < minP) minP = visMa20[i];
+    }
+    if (hasVolume && Number.isFinite(c.volume) && c.volume > maxV) maxV = c.volume;
   });
-  const padRange = Math.max((maxP - minP) * 0.12, maxP * 0.015);
+  const padRange = Math.max((maxP - minP) * 0.12, Math.abs(maxP) * 0.015, 0.5);
   const yMax = maxP + padRange;
   const yMin = Math.max(0.5, minP - padRange);
+  const ySpan = Math.max(1e-6, yMax - yMin);
 
   const slotW = chartW / Math.max(12, visible.length);
   const xOf = (i) => padL + (i + 0.5) * slotW;
-  const yOf = (p) => padT + ((yMax - p) / Math.max(1e-6, yMax - yMin)) * chartH;
+  const yOf = (p) => padT + ((yMax - p) / ySpan) * chartH;
 
   // 水平參考網格
   ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
+  ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
-    const lvl = yMax - ((yMax - yMin) * i) / 4;
+    const lvl = yMax - (ySpan * i) / 4;
     const y = yOf(lvl);
     ctx.beginPath();
     ctx.strokeStyle = C.grid;
@@ -319,12 +450,12 @@ function drawKlineChart(canvas, opts) {
     ctx.lineTo(padL + chartW, y);
     ctx.stroke();
     ctx.fillStyle = C.muted;
-    ctx.fillText(isIndex ? Math.round(lvl).toLocaleString() : formatTwsePrice(lvl), padL + chartW + 6, y);
+    ctx.fillText(formatChartAxisPrice(lvl, isIndex), padL + chartW + 6, y);
   }
 
   // K 棒與成交量
   const candleW = Math.max(3, Math.min(12, slotW * 0.64));
-  const volBaseY = padT + chartH + 8 + volH;
+  const volBaseY = padT + chartH + volGap + volH;
   visible.forEach((c, i) => {
     const x = xOf(i);
     const isUp = c.close >= c.open;
@@ -346,22 +477,20 @@ function drawKlineChart(canvas, opts) {
     ctx.fillRect(x - candleW / 2, topY, candleW, bodyH);
 
     // 成交量
-    if (!isIndex && c.volume) {
-      const vh = (c.volume / maxV) * (volH - 4);
-      ctx.fillStyle = isUp ? C.upFill : C.downFill;
+    if (hasVolume && Number.isFinite(c.volume) && c.volume > 0) {
+      const vh = Math.max(1, (c.volume / maxV) * (volH - 4));
+      ctx.fillStyle = isUp ? C.upVol : C.downVol;
       ctx.fillRect(x - candleW / 2, volBaseY - vh, candleW, vh);
     }
   });
 
   // MA5 與 MA20 均線
-  const drawMA = (period, color) => {
+  const drawMASeries = (series, color) => {
     ctx.beginPath();
     let started = false;
-    for (let i = 0; i < visible.length; i++) {
-      if (i < period - 1) continue;
-      let sum = 0;
-      for (let k = 0; k < period; k++) sum += visible[i - k].close;
-      const ma = sum / period;
+    for (let i = 0; i < series.length; i++) {
+      const ma = series[i];
+      if (ma === null || !Number.isFinite(ma)) continue;
       const x = xOf(i);
       const y = yOf(ma);
       if (!started) {
@@ -371,12 +500,14 @@ function drawKlineChart(canvas, opts) {
         ctx.lineTo(x, y);
       }
     }
+    if (!started) return;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
     ctx.stroke();
   };
-  drawMA(5, C.ma5);
-  drawMA(20, C.ma20);
+  drawMASeries(visMa5, C.ma5);
+  drawMASeries(visMa20, C.ma20);
 
   // MA 圖例
   ctx.font = '12px system-ui, sans-serif';
@@ -387,12 +518,19 @@ function drawKlineChart(canvas, opts) {
   ctx.fillStyle = C.ma20;
   ctx.fillText('— MA20', padL + 58, 4);
 
-  // X 軸日期稀疏標記
+  // X 軸日期稀疏標記（夾限於圖區左右邊界內，避免截斷）
   ctx.fillStyle = C.muted;
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
   const step = Math.max(1, Math.ceil(visible.length / 5));
+  let lastLabelX = -Infinity;
   for (let i = 0; i < visible.length; i += step) {
-    ctx.fillText(visible[i].label || '', xOf(i), h - 18);
+    const lbl = visible[i].label || '';
+    if (!lbl) continue;
+    const lx = Math.max(padL + 22, Math.min(padL + chartW - 22, xOf(i)));
+    if (lx - lastLabelX < 46) continue;
+    ctx.fillText(lbl, lx, h - 18);
+    lastLabelX = lx;
   }
 
   // Hover 查價十字線
@@ -403,46 +541,70 @@ function drawKlineChart(canvas, opts) {
 
     ctx.beginPath();
     ctx.strokeStyle = C.crosshair;
+    ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.moveTo(hx, padT);
-    ctx.lineTo(hx, padT + chartH + (isIndex ? 0 : volH + 8));
+    ctx.lineTo(hx, padT + chartH + (hasVolume ? volH + volGap : 0));
     ctx.moveTo(padL, hy);
     ctx.lineTo(padL + chartW, hy);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const fmt = (v) => (isIndex ? Math.round(v).toLocaleString() : formatTwsePrice(v));
-    const txt = `${c.label}  開${fmt(c.open)} 高${fmt(c.high)} 低${fmt(c.low)} 收${fmt(c.close)}`;
-    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const tw = ctx.measureText(txt).width + 16;
+    const fmt = (v) => formatChartAxisPrice(v, isIndex);
+    const fullTxt = `${c.label || ''} 開${fmt(c.open)} 高${fmt(c.high)} 低${fmt(c.low)} 收${fmt(c.close)}`;
+    const compactTxt = `${c.label || ''} O:${fmt(c.open)} H:${fmt(c.high)} L:${fmt(c.low)} C:${fmt(c.close)}`;
+    const isNarrow = chartW < 340;
+    ctx.font = isNarrow
+      ? '11px ui-monospace, SFMono-Regular, Menlo, monospace'
+      : '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    let txt = fullTxt;
+    if (ctx.measureText(txt).width + 16 > chartW - 8) {
+      txt = compactTxt;
+    }
+    const tw = Math.min(chartW - 8, ctx.measureText(txt).width + 16);
     const tx = Math.max(padL + 4, Math.min(padL + chartW - tw - 4, hx - tw / 2));
+
+    ctx.save();
+    ctx.shadowColor = C.tipShadow;
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
     ctx.fillStyle = C.card;
     ctx.strokeStyle = C.border;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(tx, padT + 2, tw, 24, 6);
+    drawRoundedRectPath(ctx, tx, padT + 2, tw, 24, 6);
     ctx.fill();
+    ctx.restore();
     ctx.stroke();
 
     ctx.fillStyle = c.close >= c.open ? C.up : C.down;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(txt, tx + 8, padT + 14);
+    ctx.fillText(txt, tx + 8, padT + 14, Math.max(20, tw - 16));
   }
 }
 
 // ---------------- 3. 年度結算：我的淨值 vs 台股大盤 報酬率對比圖 ----------------
 
 function drawAnnualEquityChart(canvas, curve) {
-  if (!curve || curve.length < 2) return;
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const surface = setupHiDpiCanvas(canvas);
+  if (!surface) return;
+  const { ctx, w, h } = surface;
   const C = getThemeColors();
   ctx.clearRect(0, 0, w, h);
 
-  const baseNet = Math.max(1, curve[0].netAssets);
-  const baseIdx = Math.max(1, curve[0].taiex);
+  if (!Array.isArray(curve) || curve.length < 2) return;
+  const validCurve = curve.filter(
+    (pt) => pt && Number.isFinite(pt.day) && Number.isFinite(pt.netAssets) && Number.isFinite(pt.taiex)
+  );
+  if (validCurve.length < 2) return;
 
-  const myRets = curve.map((pt) => ((pt.netAssets - baseNet) / baseNet) * 100);
-  const mktRets = curve.map((pt) => ((pt.taiex - baseIdx) / baseIdx) * 100);
+  const baseNet = validCurve[0].netAssets;
+  const netDenom = baseNet >= 100000 ? baseNet : Math.max(1000000, Math.abs(baseNet));
+  const baseIdx = Math.max(1, validCurve[0].taiex);
+
+  const myRets = validCurve.map((pt) => ((pt.netAssets - baseNet) / netDenom) * 100);
+  const mktRets = validCurve.map((pt) => ((pt.taiex - baseIdx) / baseIdx) * 100);
 
   let maxV = Math.max(5, ...myRets, ...mktRets);
   let minV = Math.min(-5, ...myRets, ...mktRets);
@@ -451,18 +613,20 @@ function drawAnnualEquityChart(canvas, curve) {
   minV -= span * 0.12;
 
   const padL = 12;
-  const padR = 54;
+  const padR = 58;
   const padT = 22;
   const padB = 24;
-  const cw = w - padL - padR;
-  const ch = h - padT - padB;
+  const cw = Math.max(40, w - padL - padR);
+  const ch = Math.max(40, h - padT - padB);
 
-  const xOf = (day) => padL + (day / 240) * cw;
-  const yOf = (pct) => padT + ((maxV - pct) / (maxV - minV)) * ch;
+  const maxDay = Math.max(240, validCurve[validCurve.length - 1].day || 240);
+  const xOf = (day) => padL + (Math.max(0, Math.min(maxDay, day)) / maxDay) * cw;
+  const yOf = (pct) => padT + ((maxV - pct) / Math.max(1e-6, maxV - minV)) * ch;
 
   // 零軸與網格
   const y0 = yOf(0);
   ctx.strokeStyle = C.refLine;
+  ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
   ctx.beginPath();
   ctx.moveTo(padL, y0);
@@ -474,6 +638,8 @@ function drawAnnualEquityChart(canvas, curve) {
   ctx.font = '12px system-ui, sans-serif';
   ctx.fillStyle = C.muted;
   ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineWidth = 1;
   [60, 120, 180, 240].forEach((d, idx) => {
     const x = xOf(d);
     ctx.beginPath();
@@ -484,17 +650,29 @@ function drawAnnualEquityChart(canvas, curve) {
     ctx.fillText(`Q${idx + 1}`, xOf(d - 30), h - 8);
   });
 
-  // 右軸標籤
+  // 右軸標籤（精簡極端報酬率並避免與 0% 重疊）
+  const fmtPctAxis = (v) => {
+    const abs = Math.abs(v);
+    const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+    if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(1)}M%`;
+    if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}K%`;
+    return `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`;
+  };
+  ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  [maxV, 0, minV].forEach((v) => {
+  const yTop = yOf(maxV);
+  const yBot = yOf(minV);
+  const axisVals = [maxV, 0, minV];
+  axisVals.forEach((v) => {
+    if (v === 0 && (Math.abs(y0 - yTop) < 14 || Math.abs(y0 - yBot) < 14)) return;
     ctx.fillStyle = v > 0 ? C.up : v < 0 ? C.down : C.muted;
-    ctx.fillText(`${v >= 0 ? '+' : ''}${v.toFixed(0)}%`, padL + cw + 6, yOf(v));
+    ctx.fillText(fmtPctAxis(v), padL + cw + 6, yOf(v));
   });
 
   // 大盤曲線
   ctx.beginPath();
-  curve.forEach((pt, i) => {
+  validCurve.forEach((pt, i) => {
     const x = xOf(pt.day);
     const y = yOf(mktRets[i]);
     if (i === 0) ctx.moveTo(x, y);
@@ -510,7 +688,7 @@ function drawAnnualEquityChart(canvas, curve) {
   const endMy = myRets[myRets.length - 1];
   const myCol = endMy >= 0 ? C.up : C.down;
   ctx.beginPath();
-  curve.forEach((pt, i) => {
+  validCurve.forEach((pt, i) => {
     const x = xOf(pt.day);
     const y = yOf(myRets[i]);
     if (i === 0) ctx.moveTo(x, y);
@@ -520,14 +698,24 @@ function drawAnnualEquityChart(canvas, curve) {
   ctx.lineWidth = 2.6;
   ctx.stroke();
 
-  // 圖例
+  // 圖例（動態量測第一組標籤寬度，防止在極端報酬或窄螢幕下重疊）
+  ctx.font = '12px system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillStyle = myCol;
-  ctx.fillText(`━ 我的報酬 (${endMy >= 0 ? '+' : ''}${endMy.toFixed(1)}%)`, padL + 4, 4);
+  const myLeg = `━ 我的報酬 (${endMy >= 0 ? '+' : ''}${endMy.toFixed(1)}%)`;
   const endMkt = mktRets[mktRets.length - 1];
+  const mktLeg = `┅ 加權指數 (${endMkt >= 0 ? '+' : ''}${endMkt.toFixed(1)}%)`;
+  ctx.fillStyle = myCol;
+  ctx.fillText(myLeg, padL + 4, 4);
+  const leg1W = ctx.measureText(myLeg).width;
+  const leg2X = padL + 4 + leg1W + 14;
   ctx.fillStyle = C.ma20;
-  ctx.fillText(`┅ 加權指數 (${endMkt >= 0 ? '+' : ''}${endMkt.toFixed(1)}%)`, padL + 160, 4);
+  if (leg2X + ctx.measureText(mktLeg).width <= w - 4) {
+    ctx.fillText(mktLeg, leg2X, 4);
+  } else {
+    const shortMkt = `┅ 大盤 (${endMkt >= 0 ? '+' : ''}${endMkt.toFixed(1)}%)`;
+    ctx.fillText(shortMkt, Math.min(leg2X, Math.max(padL + 4, w - ctx.measureText(shortMkt).width - 6)), 4);
+  }
 }
 
 // ---------------- 4. 台灣警察執勤動畫場景（60fps Canvas：台北街景、閃燈黑白警車、巡邏警察！） ----------------
@@ -537,18 +725,22 @@ class PoliceSceneAnimator {
     this.canvas = canvas;
     this.rafId = null;
     this.t = 0;
+    this.lastTs = 0;
     this.active = false;
+    this.reducedMotion = false;
     this.speech = '隨時準備出發執勤，月薪穩領 $70,000！';
     this.coins = [];
   }
 
   setSpeech(text) {
     this.speech = text;
+    if (this.reducedMotion) this.draw(0);
   }
 
   spawnCoin(label = '+$3,500') {
-    const slot = (this.coins.length % 4);
-    const xOffsets = [0.30, 0.44, 0.58, 0.72];
+    if (this.coins.length >= 16) this.coins.shift();
+    const slot = this.coins.length % 4;
+    const xOffsets = [0.3, 0.44, 0.58, 0.72];
     this.coins.push({
       x: xOffsets[slot] + (Math.random() - 0.5) * 0.05,
       y: 0.48 - slot * 0.03,
@@ -556,15 +748,36 @@ class PoliceSceneAnimator {
       alpha: 1,
       label,
     });
+    if (this.reducedMotion) this.draw(0);
   }
 
   start() {
     if (this.active) return;
+    this.reducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (this.reducedMotion) {
+      this.active = false;
+      this.draw(0);
+      return;
+    }
     this.active = true;
-    const loop = () => {
+    this.lastTs = 0;
+    const loop = (now) => {
       if (!this.active) return;
-      this.t += 1;
-      this.draw();
+      if (!this.canvas || !this.canvas.isConnected) {
+        this.stop();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.lastTs = now;
+        this.rafId = requestAnimationFrame(loop);
+        return;
+      }
+      const dtScale = this.lastTs ? Math.min(2.5, Math.max(0.25, (now - this.lastTs) / 16.667)) : 1;
+      this.lastTs = now;
+      this.t += dtScale;
+      this.draw(dtScale);
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
@@ -572,15 +785,18 @@ class PoliceSceneAnimator {
 
   stop() {
     this.active = false;
+    this.lastTs = 0;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
   }
 
-  draw() {
+  draw(dtScale = 1) {
     if (!this.canvas || !this.canvas.isConnected) return;
-    const { ctx, w, h } = setupHiDpiCanvas(this.canvas);
+    const surface = setupHiDpiCanvas(this.canvas);
+    if (!surface) return;
+    const { ctx, w, h } = surface;
     const t = this.t;
 
     // 1) 台北夜幕漸層天空
@@ -593,9 +809,9 @@ class PoliceSceneAnimator {
 
     // 閃爍星點
     for (let i = 0; i < 24; i++) {
-      const sx = ((i * 97) % w);
+      const sx = (i * 97) % w;
       const sy = ((i * 43) % (h * 0.38)) + 8;
-      const tw = 0.4 + 0.6 * Math.abs(Math.sin(t * 0.04 + i));
+      const tw = this.reducedMotion ? 0.75 : 0.4 + 0.6 * Math.abs(Math.sin(t * 0.04 + i));
       ctx.fillStyle = `rgba(255, 250, 220, ${tw.toFixed(2)})`;
       ctx.fillRect(sx, sy, 2, 2);
     }
@@ -614,7 +830,7 @@ class PoliceSceneAnimator {
     }
     ctx.fillRect(t101X - 2, horizonY - 140, 4, 24);
     // 101 頂端紅燈
-    ctx.fillStyle = Math.sin(t * 0.12) > 0 ? '#ef4444' : '#7f1d1d';
+    ctx.fillStyle = this.reducedMotion || Math.sin(t * 0.08) > 0 ? '#ef4444' : '#7f1d1d';
     ctx.beginPath();
     ctx.arc(t101X, horizonY - 142, 2.5, 0, Math.PI * 2);
     ctx.fill();
@@ -630,11 +846,14 @@ class PoliceSceneAnimator {
         ctx.fillStyle = idx % 2 === 0 ? '#18223d' : '#1f2d4f';
         ctx.fillRect(bx, horizonY - bh, 54, bh);
 
-        // 窗戶暖光
+        // 窗戶暖光（使用整數行列索引避免浮點移動造成閃爍）
         ctx.fillStyle = 'rgba(253, 224, 71, 0.45)';
-        for (let wy = horizonY - bh + 8; wy < horizonY - 16; wy += 12) {
-          for (let wx = bx + 8; wx < bx + 44; wx += 12) {
-            if ((wx + wy + idx) % 3 !== 0) {
+        const rows = Math.max(0, Math.floor((bh - 24) / 12));
+        for (let row = 0; row < rows; row++) {
+          const wy = horizonY - bh + 8 + row * 12;
+          for (let col = 0; col < 3; col++) {
+            const wx = bx + 8 + col * 12;
+            if ((row + col + idx) % 3 !== 0) {
               ctx.fillRect(wx, wy, 6, 6);
             }
           }
@@ -664,19 +883,26 @@ class PoliceSceneAnimator {
       ctx.fillRect(x, horizonY + 34, 24, 4);
     }
 
-    // 4) 警車閃燈光暈（紅藍交替閃爍！）
-    const sirenRed = Math.floor(t / 10) % 2 === 0;
+    // 4) 警車閃燈光暈（≤ 2Hz 安全頻率；減少動態時顯示穩定柔和藍光）
+    const sirenRed = this.reducedMotion ? false : Math.floor(t / 24) % 2 === 0;
     const carX = w * 0.16 + Math.sin(t * 0.04) * 8;
     const carY = horizonY + 6;
 
     const glow = ctx.createRadialGradient(carX + 52, carY - 16, 4, carX + 52, carY - 16, 75);
-    glow.addColorStop(0, sirenRed ? 'rgba(239, 68, 68, 0.55)' : 'rgba(59, 130, 246, 0.55)');
+    glow.addColorStop(
+      0,
+      this.reducedMotion
+        ? 'rgba(59, 130, 246, 0.35)'
+        : sirenRed
+          ? 'rgba(239, 68, 68, 0.48)'
+          : 'rgba(59, 130, 246, 0.48)'
+    );
     glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(carX - 30, carY - 90, 170, 130);
 
     // 5) 繪製台灣黑白警車
-    const bounce = Math.sin(t * 0.35) * 1.2;
+    const bounce = this.reducedMotion ? 0 : Math.sin(t * 0.35) * 1.2;
     ctx.save();
     ctx.translate(carX, carY + bounce);
 
@@ -692,7 +918,7 @@ class PoliceSceneAnimator {
     // 車身底色（黑）
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.roundRect(0, 4, 110, 22, 5);
+    drawRoundedRectPath(ctx, 0, 4, 110, 22, 5);
     ctx.fill();
     // 車身中段白門 + 白車頂（經典台灣警車塗裝）
     ctx.fillStyle = '#f8fafc';
@@ -714,12 +940,13 @@ class PoliceSceneAnimator {
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 9px system-ui, sans-serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
     ctx.fillText('警察 POLICE', 53, 12);
 
-    // 車頂紅藍閃爍警示燈
-    ctx.fillStyle = sirenRed ? '#ff2a2a' : '#7f1d1d';
+    // 車頂紅藍警示燈
+    ctx.fillStyle = this.reducedMotion ? '#dc2626' : sirenRed ? '#ff2a2a' : '#7f1d1d';
     ctx.fillRect(43, -17, 11, 5);
-    ctx.fillStyle = sirenRed ? '#1e3a8a' : '#3b82f6';
+    ctx.fillStyle = this.reducedMotion ? '#3b82f6' : sirenRed ? '#1e3a8a' : '#3b82f6';
     ctx.fillRect(54, -17, 11, 5);
 
     // 車輪
@@ -738,8 +965,8 @@ class PoliceSceneAnimator {
     // 6) 繪製動畫台灣警察角色（戴大盤帽、藏青制服、揮舞發光指揮棒！）
     const copX = w * 0.64;
     const copY = horizonY + 8;
-    const stride = Math.sin(t * 0.22);
-    const armWave = Math.sin(t * 0.26) * 0.55;
+    const stride = this.reducedMotion ? 0 : Math.sin(t * 0.22);
+    const armWave = this.reducedMotion ? 0.15 : Math.sin(t * 0.26) * 0.55;
 
     ctx.save();
     ctx.translate(copX, copY);
@@ -764,7 +991,7 @@ class PoliceSceneAnimator {
     // 藏青色警察制服身體 + 螢光反光背心條
     ctx.fillStyle = '#1e3a8a';
     ctx.beginPath();
-    ctx.roundRect(-11, -34, 22, 28, 5);
+    drawRoundedRectPath(ctx, -11, -34, 22, 28, 5);
     ctx.fill();
     // 螢光反光背心
     ctx.fillStyle = '#a3e635';
@@ -847,19 +1074,22 @@ class PoliceSceneAnimator {
       const by = 14;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
       ctx.beginPath();
-      ctx.roundRect(bx, by, tw, 30, 10);
+      drawRoundedRectPath(ctx, bx, by, tw, 30, 10);
       ctx.fill();
       ctx.fillStyle = '#0f172a';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(this.speech, bx + tw / 2, by + 15, tw - 14);
+      ctx.fillText(this.speech, bx + tw / 2, by + 15, Math.max(24, tw - 14));
     }
 
     // 8) 飄浮薪水金幣特效 (+$3,500)
+    const step = dtScale > 0 ? dtScale : 0;
     for (let i = this.coins.length - 1; i >= 0; i--) {
       const c = this.coins[i];
-      c.y += c.vy;
-      c.alpha -= 0.022;
+      if (step > 0) {
+        c.y += c.vy * step;
+        c.alpha -= 0.022 * step;
+      }
       if (c.alpha <= 0) {
         this.coins.splice(i, 1);
         continue;
@@ -869,40 +1099,51 @@ class PoliceSceneAnimator {
       ctx.font = 'bold 14px ui-monospace, system-ui, sans-serif';
       ctx.fillStyle = '#fde047';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillText(c.label, c.x * w, c.y * h);
       ctx.restore();
     }
   }
 }
 
-// ---------------- 5. 12 檔個股折線圖卡片模式專用迷你走勢圖 ----------------
+// ---------------- 5. 市場個股折線圖卡片模式專用迷你走勢圖 ----------------
 
 function drawMiniStockSparkline(canvas, opts) {
-  const { points, refPrice, totalSlots } = opts;
-  if (!canvas || !points || points.length === 0) return;
-  const { ctx, w, h } = setupHiDpiCanvas(canvas);
+  const { points, refPrice, totalSlots } = opts || {};
+  const surface = setupHiDpiCanvas(canvas);
+  if (!surface) return;
+  const { ctx, w, h } = surface;
   const C = getThemeColors();
   ctx.clearRect(0, 0, w, h);
 
+  if (!Array.isArray(points) || points.length === 0) return;
+  const validPts = points.filter((p) => Number.isFinite(p));
+  if (validPts.length === 0) return;
+  const safeRef = Number.isFinite(refPrice) && refPrice > 0 ? refPrice : validPts[0];
+
   const padX = 4;
   const padY = 6;
-  const cw = w - padX * 2;
-  const ch = h - padY * 2;
+  const cw = Math.max(12, w - padX * 2);
+  const ch = Math.max(12, h - padY * 2);
 
-  let maxP = refPrice;
-  let minP = refPrice;
-  for (let i = 0; i < points.length; i++) {
-    if (points[i] > maxP) maxP = points[i];
-    if (points[i] < minP) minP = points[i];
+  let maxP = safeRef;
+  let minP = safeRef;
+  let isAllFlat = true;
+  for (let i = 0; i < validPts.length; i++) {
+    const p = validPts[i];
+    if (p > maxP) maxP = p;
+    if (p < minP) minP = p;
+    if (Math.abs(p - safeRef) > 1e-6) isAllFlat = false;
   }
-  const dev = Math.max(Math.abs(maxP - refPrice), Math.abs(refPrice - minP), refPrice * 0.015);
-  const yMax = refPrice + dev * 1.15;
-  const yMin = Math.max(0.5, refPrice - dev * 1.15);
+  const dev = Math.max(Math.abs(maxP - safeRef), Math.abs(safeRef - minP), Math.abs(safeRef) * 0.015, 0.25);
+  const yMax = safeRef + dev * 1.15;
+  const yMin = Math.min(yMax - 0.5, Math.max(0.5, safeRef - dev * 1.15));
+  const ySpan = Math.max(1e-6, yMax - yMin);
 
-  const slots = Math.max(1, (totalSlots || points.length) - 1);
-  const xOf = (i) => padX + (i / slots) * cw;
-  const yOf = (p) => padY + ((yMax - p) / Math.max(1e-6, yMax - yMin)) * ch;
-  const refY = yOf(refPrice);
+  const slots = Math.max(1, (totalSlots || validPts.length) - 1);
+  const xOf = (i) => padX + (Math.min(i, slots) / slots) * cw;
+  const yOf = (p) => padY + ((yMax - p) / ySpan) * ch;
+  const refY = yOf(safeRef);
 
   // 昨收／基準虛線
   ctx.beginPath();
@@ -914,43 +1155,56 @@ function drawMiniStockSparkline(canvas, opts) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  const drawHalf = (clipTop, clipBottom, fillCol, strokeCol) => {
-    ctx.save();
+  if (isAllFlat) {
     ctx.beginPath();
-    ctx.rect(padX, clipTop, cw, Math.max(0, clipBottom - clipTop));
-    ctx.clip();
-
-    ctx.beginPath();
-    ctx.moveTo(xOf(0), refY);
-    for (let i = 0; i < points.length; i++) {
-      ctx.lineTo(xOf(i), yOf(points[i]));
-    }
-    ctx.lineTo(xOf(points.length - 1), refY);
-    ctx.closePath();
-    ctx.fillStyle = fillCol;
-    ctx.fill();
-
-    ctx.beginPath();
-    for (let i = 0; i < points.length; i++) {
+    for (let i = 0; i < validPts.length; i++) {
       const x = xOf(i);
-      const y = yOf(points[i]);
+      const y = yOf(validPts[i]);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = strokeCol;
+    ctx.strokeStyle = C.flat;
     ctx.lineWidth = 1.8;
-    ctx.lineJoin = 'round';
     ctx.stroke();
-    ctx.restore();
-  };
+  } else {
+    const drawHalf = (clipTop, clipBottom, fillCol, strokeCol) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padX, clipTop, cw, Math.max(0, clipBottom - clipTop));
+      ctx.clip();
 
-  drawHalf(0, refY, C.upFill, C.up);
-  drawHalf(refY, h, C.downFill, C.down);
+      ctx.beginPath();
+      ctx.moveTo(xOf(0), refY);
+      for (let i = 0; i < validPts.length; i++) {
+        ctx.lineTo(xOf(i), yOf(validPts[i]));
+      }
+      ctx.lineTo(xOf(validPts.length - 1), refY);
+      ctx.closePath();
+      ctx.fillStyle = fillCol;
+      ctx.fill();
 
-  const last = points[points.length - 1];
+      ctx.beginPath();
+      for (let i = 0; i < validPts.length; i++) {
+        const x = xOf(i);
+        const y = yOf(validPts[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 1.8;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    drawHalf(0, refY, C.upFill, C.up);
+    drawHalf(refY, h, C.downFill, C.down);
+  }
+
+  const last = validPts[validPts.length - 1];
   ctx.beginPath();
-  ctx.arc(xOf(points.length - 1), yOf(last), 2.8, 0, Math.PI * 2);
-  ctx.fillStyle = last > refPrice ? C.up : last < refPrice ? C.down : C.flat;
+  ctx.arc(xOf(validPts.length - 1), yOf(last), 2.8, 0, Math.PI * 2);
+  ctx.fillStyle = last > safeRef ? C.up : last < safeRef ? C.down : C.flat;
   ctx.fill();
 }
 
@@ -965,7 +1219,11 @@ class LandingStockBgAnimator {
     this.rafId = null;
     this.active = false;
     this.startTime = performance.now();
+    this.lastTs = 0;
+    this.elapsedSec = 0;
     this.frameCount = 0;
+    this.tickAccum = 0;
+    this.wallAccum = 0;
 
     // 場景 A：分時走勢數據
     this.maxPoints = 140;
@@ -976,7 +1234,7 @@ class LandingStockBgAnimator {
     this.regimeCounter = 0;
     this._seedIntraday();
 
-    // 場景 B：證交所即時數字牆數據（12 檔上市股 + 大盤指數列）
+    // 場景 B：證交所即時數字牆數據（市場上市股 + 大盤分類指數列）
     this.wallRows = this._initWallRows();
     this.tickerScroll = 0;
   }
@@ -1025,11 +1283,10 @@ class LandingStockBgAnimator {
 
     const extras = [
       { code: 'TAIEX', name: '加權指數', basePrice: 22480.5, isIdx: true },
-      { code: 'TW50 ', name: '台灣五十', basePrice: 186.4, isIdx: false },
-      { code: 'SEMI ', name: '半導體類', basePrice: 618.2, isIdx: true },
-      { code: 'FINA ', name: '金融保險', basePrice: 2045.8, isIdx: true },
-      { code: 'SHIP ', name: '航運指數', basePrice: 194.6, isIdx: true },
-      { code: 'ELEC ', name: '電子類指', basePrice: 1246.3, isIdx: true },
+      { code: 'SEMI', name: '半導體類', basePrice: 618.2, isIdx: true },
+      { code: 'FINA', name: '金融保險', basePrice: 2045.8, isIdx: true },
+      { code: 'SHIP', name: '航運指數', basePrice: 194.6, isIdx: true },
+      { code: 'ELEC', name: '電子類指', basePrice: 1246.3, isIdx: true },
     ];
 
     const combined = [
@@ -1071,23 +1328,45 @@ class LandingStockBgAnimator {
 
   start() {
     if (this.active) return;
-    this.active = true;
-    this.startTime = performance.now();
     // 尊重系統減少動態偏好設定：僅繪製單幀靜態高質感深藍 45° 圖表
     const reduceMotion =
       typeof window !== 'undefined' &&
       window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduceMotion) {
+      this.active = false;
       this.draw();
       return;
     }
-    const loop = () => {
+    this.active = true;
+    this.lastTs = 0;
+    const loop = (now) => {
       if (!this.active) return;
-      this.frameCount += 1;
-      if (this.frameCount % 3 === 0) this._pushNextTick();
-      if (this.frameCount % 10 === 0) this._tickWallRows();
-      this.tickerScroll += 1.05;
+      if (!this.canvas || !this.canvas.isConnected) {
+        this.stop();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.lastTs = now;
+        this.rafId = requestAnimationFrame(loop);
+        return;
+      }
+      const dtMs = this.lastTs ? Math.min(80, Math.max(4, now - this.lastTs)) : 16.667;
+      this.lastTs = now;
+      const dtScale = dtMs / 16.667;
+      this.elapsedSec += dtMs / 1000;
+      this.frameCount += dtScale;
+      this.tickAccum += dtScale;
+      while (this.tickAccum >= 3) {
+        this.tickAccum -= 3;
+        this._pushNextTick();
+      }
+      this.wallAccum += dtScale;
+      while (this.wallAccum >= 10) {
+        this.wallAccum -= 10;
+        this._tickWallRows();
+      }
+      this.tickerScroll += 1.05 * dtScale;
       this.draw();
       this.rafId = requestAnimationFrame(loop);
     };
@@ -1096,6 +1375,7 @@ class LandingStockBgAnimator {
 
   stop() {
     this.active = false;
+    this.lastTs = 0;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -1104,7 +1384,7 @@ class LandingStockBgAnimator {
 
   // 計算雙場景交替權重（各停留 ~5.2 秒，交叉淡變 ~1.6 秒）
   _getSceneBlend() {
-    const elapsedSec = (performance.now() - this.startTime) / 1000;
+    const elapsedSec = this.elapsedSec;
     const hold = 5.2;
     const fade = 1.6;
     const half = hold + fade;
@@ -1120,7 +1400,9 @@ class LandingStockBgAnimator {
 
   draw() {
     if (!this.canvas || !this.canvas.isConnected) return;
-    const { ctx, w, h } = setupHiDpiCanvas(this.canvas);
+    const surface = setupHiDpiCanvas(this.canvas);
+    if (!surface) return;
+    const { ctx, w, h } = surface;
 
     // 頂級私銀深藍底色漸層（始終維持尊榮深藍調性）
     const bgGrad = ctx.createRadialGradient(w * 0.52, h * 0.36, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.85);

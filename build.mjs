@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -15,13 +16,26 @@ const tailwindCssPath = path.join(dir, 'tailwind.min.css');
 if (!fs.existsSync(tailwindCssPath)) {
   throw new Error('tailwind.min.css not found. Run `npm run build:css` first.');
 }
-const tailwindCss = fs.readFileSync(tailwindCssPath, 'utf8').replace(/<\/style>/gi, '<\\/style>');
+const tailwindCss = fs.readFileSync(tailwindCssPath, 'utf8').replace(/<\/style/gi, '<\\/style');
 
 function stripModuleExports(code) {
   return code.replace(/if\s*\(typeof module !== 'undefined' && module\.exports\)\s*\{[\s\S]*?\}\s*$/, '');
 }
 
+function escapeHtmlAttr(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+if (googleClientId && !/^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(googleClientId)) {
+  throw new Error(
+    `Invalid GOOGLE_CLIENT_ID format: "${googleClientId}". Expected "<digits>-<id>.apps.googleusercontent.com".`
+  );
+}
 const runtimeConfigJs = `window.__GOOGLE_CLIENT_ID__ = ${JSON.stringify(googleClientId)};`;
 
 const combinedJs = [
@@ -33,9 +47,12 @@ const combinedJs = [
   appJs,
 ].join('\n\n');
 
-// 使用 node --check 自動驗證合併後腳本語法，完成後清理暫存檔
-const checkFile = path.join(dir, '_bundle_check.js');
-fs.writeFileSync(checkFile, combinedJs, 'utf8');
+// 確保 </script 與 <!-- 不會在 inline <script> 中觸發 HTML 標籤或註解逃逸
+const safeJs = combinedJs.replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
+
+// 使用系統暫存目錄 + node --check 自動驗證逃逸後的合併腳本語法，避免汙染工作目錄
+const checkFile = path.join(os.tmpdir(), `tw_stock_game_bundle_check_${process.pid}_${Date.now()}.js`);
+fs.writeFileSync(checkFile, safeJs, 'utf8');
 try {
   execFileSync(process.execPath, ['--check', checkFile], { stdio: 'inherit' });
 } finally {
@@ -43,10 +60,12 @@ try {
 }
 
 const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
-const siteUrl = process.env.SITE_URL || (vercelHost ? `https://${vercelHost}/` : '');
-const ogUrlTag = siteUrl ? `\n  <meta property="og:url" content="${siteUrl}" />` : '';
+const siteUrl = String(process.env.SITE_URL || (vercelHost ? `https://${vercelHost}/` : '')).trim();
+const escapedSiteUrl = escapeHtmlAttr(siteUrl);
+const canonicalTag = escapedSiteUrl ? `\n  <link rel="canonical" href="${escapedSiteUrl}" />` : '';
+const ogUrlTag = escapedSiteUrl ? `\n  <meta property="og:url" content="${escapedSiteUrl}" />` : '';
 
-const STANDALONE_META_AND_STYLES = `  <meta name="description" content="《少年股神》— 虛擬台灣歷史股票與多元資產交易模擬網頁遊戲。12 檔產業股、指數型 ETF、黃金、美債、獨立房地產、每日 ±10% 漲跌停鎖單、財經早報、當沖與借貸，挑戰你的操盤實力！" />
+const STANDALONE_META_AND_STYLES = `  <meta name="description" content="《少年股神》— 虛擬台灣歷史股票與多元資產交易模擬網頁遊戲。12 檔產業股、指數型 ETF、黃金、美債、獨立房地產、每日 ±10% 漲跌停鎖單、財經早報、當沖與借貸，挑戰你的操盤實力！" />${canonicalTag}
   <meta property="og:title" content="少年股神 — 虛擬台灣歷史股票交易遊戲" />
   <meta property="og:description" content="12 檔產業代表股 × 指數型 ETF・黃金・美債 × 獨立房地產 NPC × 隨機真實歷史台股季度走勢，打造你的少年股神傳奇。" />
   <meta property="og:type" content="website" />${ogUrlTag}
@@ -99,28 +118,32 @@ ${tailwindCss}
   </style>`;
 
 const tailwindScriptTag = '  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>';
+const inlineScriptsPlaceholder = '<!-- INLINE_SCRIPTS_PLACEHOLDER -->';
 if (!tpl.includes(tailwindScriptTag)) {
   throw new Error('Expected Tailwind script placeholder not found in template.html');
 }
+if (!tpl.includes(inlineScriptsPlaceholder)) {
+  throw new Error('Expected INLINE_SCRIPTS_PLACEHOLDER not found in template.html');
+}
 
-// 確保 </script> 不會出現在 inline script 字串中
-const safeJs = combinedJs.replace(/<\/script>/gi, '<\\/script>');
 const finalHtml = tpl
   .replace(tailwindScriptTag, () => STANDALONE_META_AND_STYLES)
   .replace(
-    '<!-- INLINE_SCRIPTS_PLACEHOLDER -->',
+    inlineScriptsPlaceholder,
     () => `<script>\n${safeJs}\n</script>`
   );
 
-// 1. 輸出完整獨立應用至 dist/（供 Vercel 乾淨發佈並自動注入 GOOGLE_CLIENT_ID）
+// 1. 清空並輸出完整獨立應用至 dist/（供 Vercel 乾淨發佈並自動注入 GOOGLE_CLIENT_ID）
 const distDir = path.join(dir, 'dist');
+fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 fs.writeFileSync(path.join(distDir, 'index.html'), finalHtml, 'utf8');
 for (const staticPage of ['privacy.html', 'terms.html']) {
   const srcPath = path.join(dir, staticPage);
-  if (fs.existsSync(srcPath)) {
-    fs.copyFileSync(srcPath, path.join(distDir, staticPage));
+  if (!fs.existsSync(srcPath)) {
+    throw new Error(`Required static page missing: ${staticPage}`);
   }
+  fs.copyFileSync(srcPath, path.join(distDir, staticPage));
 }
 
 // 2. 根目錄 index.html（供 GitHub Pages 載入）自動導向正式 Vercel 網址，集中單一網域與 Google OAuth 來源

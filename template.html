@@ -3,15 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#040d1d" />
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#040d1d" />
+  <meta name="theme-color" id="meta-theme-color" content="#040d1d" />
   <title>少年股神 — 虛擬台灣歷史股票交易遊戲</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     /* 共享動效曲線 Token（emil-design-eng / animate） */
     :root {
       --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-      --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
     }
 
     /* mobile-native 平台層基礎調校：消除點擊灰框、雙擊延遲、下拉誤觸與輸入框自動縮放 */
@@ -32,7 +30,21 @@
       }
     }
 
-    /* 台股標準「紅漲綠跌」語意色（自動適應深色與 html.light 淺色主題，不覆寫系統主題色） */
+    .game-safe-area {
+      padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+      padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+    }
+    .stock-sticky-header {
+      top: env(safe-area-inset-top, 0px);
+    }
+    .stock-swipe-surface {
+      touch-action: pan-y;
+    }
+    .toast-safe-bottom {
+      bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    /* 台股標準「紅漲綠跌」與語意資訊色（自動適應深色與 html.light 淺色主題，達 WCAG AA 對比，不覆寫系統主題色） */
     .tw-up { color: #f87171; }
     .tw-down { color: #4ade80; }
     .tw-up-bg { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
@@ -46,6 +58,24 @@
     .tw-short-accent { background: #d97706; color: #ffffff; }
     .tw-short-soft { background: rgba(245, 158, 11, 0.14); color: #fbbf24; }
 
+    .tone-info { color: #7dd3fc; }
+    .tone-warn { color: #fcd34d; }
+    .tone-success { color: #6ee7b7; }
+    .tone-danger { color: #fda4af; }
+    .tone-purple { color: #d8b4fe; }
+
+    .tone-badge-info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.36); }
+    .tone-badge-warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.42); }
+    .tone-badge-success { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.40); }
+    .tone-badge-danger { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.40); }
+    .tone-badge-purple { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border-color: rgba(168, 85, 247, 0.40); }
+
+    .tone-panel-info { background: rgba(14, 165, 233, 0.12); border-color: rgba(56, 189, 248, 0.35); color: #bae6fd; }
+    .tone-panel-warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
+    .tone-panel-success { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.38); color: #a7f3d0; }
+    .tone-panel-danger { background: rgba(244, 63, 94, 0.13); border-color: rgba(244, 63, 94, 0.42); color: #fecdd3; }
+    .tone-panel-purple { background: rgba(168, 85, 247, 0.12); border-color: rgba(168, 85, 247, 0.38); color: #e9d5ff; }
+
     html.light .tw-up { color: #dc2626; }
     html.light .tw-down { color: #15803d; }
     html.light .tw-up-bg { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
@@ -55,6 +85,29 @@
     html.light .tw-up-bar { background: rgba(220, 38, 38, 0.15); }
     html.light .tw-down-bar { background: rgba(21, 128, 61, 0.15); }
     html.light .tw-short-soft { background: rgba(217, 119, 6, 0.12); color: #b45309; }
+
+    html.light .tone-info { color: #0369a1; }
+    html.light .tone-warn { color: #b45309; }
+    html.light .tone-success { color: #047857; }
+    html.light .tone-danger { color: #be123c; }
+    html.light .tone-purple { color: #7e22ce; }
+
+    html.light .tone-badge-info { background: rgba(2, 132, 199, 0.11); color: #0369a1; border-color: rgba(2, 132, 199, 0.32); }
+    html.light .tone-badge-warn { background: rgba(217, 119, 6, 0.12); color: #b45309; border-color: rgba(217, 119, 6, 0.36); }
+    html.light .tone-badge-success { background: rgba(5, 150, 105, 0.11); color: #047857; border-color: rgba(5, 150, 105, 0.34); }
+    html.light .tone-badge-danger { background: rgba(225, 29, 72, 0.11); color: #be123c; border-color: rgba(225, 29, 72, 0.34); }
+    html.light .tone-badge-purple { background: rgba(126, 34, 206, 0.11); color: #7e22ce; border-color: rgba(126, 34, 206, 0.34); }
+
+    html.light .tone-panel-info { background: rgba(2, 132, 199, 0.08); border-color: rgba(2, 132, 199, 0.32); color: #0c4a6e; }
+    html.light .tone-panel-warn { background: rgba(217, 119, 6, 0.10); border-color: rgba(217, 119, 6, 0.40); color: #92400e; }
+    html.light .tone-panel-success { background: rgba(5, 150, 105, 0.09); border-color: rgba(5, 150, 105, 0.34); color: #065f46; }
+    html.light .tone-panel-danger { background: rgba(225, 29, 72, 0.09); border-color: rgba(225, 29, 72, 0.36); color: #9f1239; }
+    html.light .tone-panel-purple { background: rgba(126, 34, 206, 0.08); border-color: rgba(126, 34, 206, 0.34); color: #581c87; }
+
+    html.light .google-signin-btn {
+      border: 1px solid #cbd5e1;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
 
     * { box-sizing: border-box; }
     body {
@@ -517,7 +570,7 @@
   <!-- ====================================================================== -->
   <!-- 主遊戲容器：包含「大盤與行情主頁」＆「獨立標的交易頁（支援往右滑返回）」 -->
   <!-- ====================================================================== -->
-  <div id="screen-game" class="hidden max-w-[1280px] mx-auto px-2.5 sm:px-4 py-3 min-w-0">
+  <div id="screen-game" class="hidden game-safe-area max-w-[1280px] mx-auto px-2.5 sm:px-4 min-w-0">
 
     <!-- 視圖一：大盤 ＋ 15 檔上市與資產總覽主畫面 -->
     <div id="view-market" class="space-y-3.5">
@@ -527,7 +580,7 @@
           <div class="flex items-center gap-2 flex-wrap">
             <button id="btn-go-home" class="px-2.5 py-1.5 rounded-lg bg-[var(--secondary)] text-xs font-bold hover:opacity-85" title="返回初始首頁與好友排行榜">🏠 首頁</button>
             <span id="top-date" class="px-3 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs font-semibold tabular-nums">第 1 年 Q1・第 1 月・第 1/20 日</span>
-            <span id="top-mode-badge" class="hidden px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 border border-emerald-500/40 text-emerald-400">🥬 韭留美模式</span>
+            <span id="top-mode-badge" class="hidden px-2.5 py-1 rounded-lg text-xs font-bold border tone-badge-success">🥬 韭留美模式</span>
           </div>
           <div class="flex items-center gap-2">
             <button id="top-account-pill" type="button" class="px-2.5 py-1.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--primary)]/60 truncate max-w-[215px] cursor-pointer transition" title="Google 雲端存檔與帳號設定"></button>
@@ -543,11 +596,11 @@
             <span id="top-countdown" class="font-mono text-xs text-[var(--muted-foreground)] tabular-nums">剩餘 05:00</span>
           </div>
           <div class="flex items-center gap-1.5">
-            <button id="btn-pause" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">⏸</button>
-            <button id="btn-speed-1" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
-            <button id="btn-speed-3" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">3x</button>
-            <button id="btn-speed-10" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">10x</button>
-            <button id="btn-skip-close" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--secondary)]">⏩ 收盤</button>
+            <button id="btn-pause" class="px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg text-xs font-semibold bg-[var(--secondary)]" aria-label="暫停或繼續盤中">⏸</button>
+            <button id="btn-speed-1" class="px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
+            <button id="btn-speed-3" class="px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg text-xs font-semibold bg-[var(--secondary)]">3x</button>
+            <button id="btn-speed-10" class="px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg text-xs font-semibold bg-[var(--secondary)]">10x</button>
+            <button id="btn-skip-close" class="px-3 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg text-xs font-bold bg-[var(--secondary)]">⏩ 收盤</button>
           </div>
         </div>
       </header>
@@ -601,7 +654,7 @@
         <button id="btn-open-realestate" class="group relative min-h-[86px] sm:min-h-[94px] px-3.5 py-3 rounded-2xl bg-[var(--card)] border border-[var(--border)] hover:border-emerald-500/60 transition flex flex-col justify-between gap-2 text-left cursor-pointer">
           <div class="flex items-center justify-between gap-1.5 w-full">
             <span class="text-xl leading-none">🏠</span>
-            <span id="re-owned-badge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[11px] font-bold shrink-0">0 戶</span>
+            <span id="re-owned-badge" class="hidden px-1.5 py-0.5 rounded-full border tone-badge-success text-[11px] font-bold shrink-0">0 戶</span>
           </div>
           <div class="w-full min-w-0">
             <div class="text-sm font-extrabold leading-tight">房地產 NPC</div>
@@ -625,7 +678,7 @@
       <div id="policy-event-banner" class="hidden space-y-1.5"></div>
 
       <!-- 破產危機警示條 -->
-      <div id="danger-banner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/50 text-xs font-bold text-amber-500"></div>
+      <div id="danger-banner" class="hidden px-4 py-2.5 rounded-xl border text-xs font-bold tone-panel-warn"></div>
 
       <!-- 加高資產總覽 4 格資訊欄 -->
       <section aria-label="玩家資產總覽" class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -700,35 +753,30 @@
     <!-- ==================================================================== -->
     <!-- 視圖二：獨立標的交易頁面（往右滑手勢或點返回鍵回到大盤與行情） -->
     <!-- ==================================================================== -->
-    <div id="view-stock" class="hidden space-y-3 relative select-none sm:select-auto">
-      <!-- 往右滑動返回視覺提示 -->
-      <div id="swipe-back-indicator" class="hidden fixed left-3 top-1/2 -translate-y-1/2 z-30 px-3 py-2 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold shadow-lg pointer-events-none">
-        ← 放開返回大盤
-      </div>
-
+    <div id="view-stock" class="hidden stock-swipe-surface space-y-3 relative select-none sm:select-auto">
       <!-- 獨立頁頂部返回與盤中時間／倍率列 -->
-      <div class="sticky top-0 z-20 bg-[var(--card)]/95 backdrop-blur border border-[var(--border)] rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="sticky stock-sticky-header z-20 bg-[var(--card)]/95 backdrop-blur border border-[var(--border)] rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
           <div class="flex items-center gap-2">
-            <button id="btn-stock-back" class="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 flex items-center gap-1 whitespace-nowrap">
+            <button id="btn-stock-back" class="px-2.5 sm:px-3 py-1.5 min-h-[34px] sm:min-h-0 rounded-xl text-xs font-bold bg-[var(--secondary)] hover:opacity-85 flex items-center gap-1 whitespace-nowrap">
               <span>←</span>
               <span>返回<span class="hidden sm:inline">大盤與行情</span></span>
             </button>
             <span class="text-xs text-[var(--muted-foreground)] hidden md:inline">（亦可往右滑動返回）</span>
           </div>
           <div class="flex items-center gap-1.5 sm:hidden">
-            <button id="btn-stock-broker-m" onclick="document.getElementById('btn-stock-broker').click()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
-            <button id="btn-stock-bank-m" onclick="document.getElementById('btn-stock-bank').click()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
+            <button id="btn-stock-broker-m" type="button" class="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
+            <button id="btn-stock-bank-m" type="button" class="px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
           </div>
         </div>
 
         <div class="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto flex-wrap">
           <span id="stock-top-clock" class="font-mono font-bold text-xs px-2 py-1 rounded-lg bg-[var(--background)] border border-[var(--border)] tabular-nums whitespace-nowrap">09:00・05:00</span>
           <div class="flex items-center gap-1">
-            <button id="btn-stock-pause" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">⏸</button>
-            <button id="btn-stock-speed-1" class="px-2 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
-            <button id="btn-stock-speed-3" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">3x</button>
-            <button id="btn-stock-speed-10" class="px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">10x</button>
+            <button id="btn-stock-pause" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-medium bg-[var(--secondary)]" aria-label="暫停或繼續盤中">⏸</button>
+            <button id="btn-stock-speed-1" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1x</button>
+            <button id="btn-stock-speed-3" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-medium bg-[var(--secondary)]">3x</button>
+            <button id="btn-stock-speed-10" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-medium bg-[var(--secondary)]">10x</button>
           </div>
           <button id="btn-stock-broker" class="hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">📊 借券</button>
           <button id="btn-stock-bank" class="hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)]">🏦 銀行</button>
@@ -761,7 +809,7 @@
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2.5 border-t border-[var(--card-border)] text-xs">
+        <div id="detail-chips-row" class="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2.5 border-t border-[var(--card-border)] text-xs">
           <span class="font-bold text-[var(--muted-foreground)]">昨日盤後籌碼：</span>
           <span>外資 <span id="chip-foreign">--</span></span>
           <span>投信 <span id="chip-trust">--</span></span>
@@ -817,15 +865,15 @@
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-1.5">
-                  <button id="btn-unit-lot" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
-                  <button id="btn-unit-odd" class="px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
+                  <button id="btn-unit-lot" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
+                  <button id="btn-unit-odd" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
                 </div>
                 <div class="flex items-center gap-1 flex-wrap">
-                  <button data-preset="1" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">1</button>
-                  <button data-preset="2" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">2</button>
-                  <button data-preset="5" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">5</button>
-                  <button data-preset="half" class="btn-preset-qty px-2 py-1 rounded text-xs bg-[var(--secondary)] hover:opacity-80">半倉</button>
-                  <button data-preset="max" class="btn-preset-qty px-2 py-1 rounded text-xs font-bold bg-[var(--secondary)] hover:opacity-80">全倉</button>
+                  <button data-preset="1" class="btn-preset-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)] hover:opacity-80">1</button>
+                  <button data-preset="2" class="btn-preset-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)] hover:opacity-80">2</button>
+                  <button data-preset="5" class="btn-preset-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)] hover:opacity-80">5</button>
+                  <button data-preset="half" class="btn-preset-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)] hover:opacity-80">半倉</button>
+                  <button data-preset="max" class="btn-preset-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs font-bold bg-[var(--secondary)] hover:opacity-80">全倉</button>
                 </div>
               </div>
 
@@ -858,10 +906,10 @@
               <div class="flex items-center justify-between gap-2 flex-wrap text-xs">
                 <span class="font-semibold text-[var(--muted-foreground)]">觸發價格（元）</span>
                 <div class="flex items-center gap-1">
-                  <button data-pct="-5" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">-5%</button>
-                  <button data-pct="-3" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">-3%</button>
-                  <button data-pct="3" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">+3%</button>
-                  <button data-pct="5" class="btn-cond-pct px-2 py-0.5 rounded bg-[var(--secondary)] text-xs font-mono">+5%</button>
+                  <button data-pct="-5" class="btn-cond-pct px-2 py-1 min-h-[32px] sm:min-h-0 rounded bg-[var(--secondary)] text-xs font-mono">-5%</button>
+                  <button data-pct="-3" class="btn-cond-pct px-2 py-1 min-h-[32px] sm:min-h-0 rounded bg-[var(--secondary)] text-xs font-mono">-3%</button>
+                  <button data-pct="3" class="btn-cond-pct px-2 py-1 min-h-[32px] sm:min-h-0 rounded bg-[var(--secondary)] text-xs font-mono">+3%</button>
+                  <button data-pct="5" class="btn-cond-pct px-2 py-1 min-h-[32px] sm:min-h-0 rounded bg-[var(--secondary)] text-xs font-mono">+5%</button>
                 </div>
               </div>
               <div class="flex items-center gap-2">
@@ -873,13 +921,13 @@
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-1.5">
-                  <button id="btn-cond-lot" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
-                  <button id="btn-cond-odd" class="px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
+                  <button id="btn-cond-lot" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">整張</button>
+                  <button id="btn-cond-odd" class="px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-md text-xs font-medium bg-[var(--secondary)]">零股</button>
                 </div>
                 <div class="flex items-center gap-1">
-                  <button data-cqty="1" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">1</button>
-                  <button data-cqty="2" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">2</button>
-                  <button data-cqty="5" class="btn-cond-qty px-2 py-1 rounded text-xs bg-[var(--secondary)]">5</button>
+                  <button data-cqty="1" class="btn-cond-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)]">1</button>
+                  <button data-cqty="2" class="btn-cond-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)]">2</button>
+                  <button data-cqty="5" class="btn-cond-qty px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded text-xs bg-[var(--secondary)]">5</button>
                 </div>
               </div>
               <div class="flex items-center gap-2">
@@ -921,13 +969,18 @@
     </div>
   </div>
 
+  <!-- 往右滑動返回視覺提示（置於 body 層級，避免 view-stock transform 動畫破壞 fixed 定位） -->
+  <div id="swipe-back-indicator" class="hidden fixed left-3 top-1/2 -translate-y-1/2 z-30 px-3 py-2 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold shadow-lg pointer-events-none">
+    ← 放開返回大盤
+  </div>
+
   <!-- 彈窗容器 -->
-  <div id="modal-backdrop" class="hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+  <div id="modal-backdrop" role="dialog" aria-modal="true" class="hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
     <div id="modal-container" class="w-full flex justify-center"></div>
   </div>
 
   <!-- 輕量浮動提示 -->
-  <div id="toast" style="opacity:0; pointer-events:none;" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50"></div>
+  <div id="toast" role="status" aria-live="polite" aria-atomic="true" style="opacity:0; pointer-events:none;" class="fixed toast-safe-bottom left-1/2 -translate-x-1/2 z-50"></div>
 
   <!-- INLINE_SCRIPTS_PLACEHOLDER -->
 </body>

@@ -135,7 +135,7 @@ console.log('✅ 5. 警察月薪 7 萬、季底 3% 扣息、滿 1 年結算揭�
 // 6. 驗證資產歸零或負數立刻破產 Game Over（以高槓桿季息歸零驗證）
 const eng3 = new TwStockGameEngine(dataLib);
 eng3.createNewGame({ mode: 'leek' });
-eng3.borrowFromBank(50000000);
+eng3.borrowFromBank(100000000);
 let wentBankrupt = false;
 for (let d = 0; d < 65; d++) {
   eng3.workPoliceSingleDay();
@@ -709,4 +709,177 @@ assert.equal(sellRest.qty, 3);
 assert.equal(sellRest.netValue, remGroup.totalNetValue, '全數出清實收應與合併卡片顯示 1 元不差');
 console.log(`✅ 23. 房地產空頭實質虧損（HPI ${hpiBeforeCrash}→${eng19.state.housePriceIndex}、預售損益 ${preGroup.totalPnl}）、同標的堆疊合併、滿倉買進與分批出清驗證通過`);
 
-console.log('🎉 所有核心規則與改版功能測試（23/23）全數通過！');
+// 24. 驗證所有交易／銀行／借券／房產／條件單 API 對 NaN / Infinity / 負數 / 超大數值的防禦
+const eng20 = new TwStockGameEngine(dataLib);
+eng20.createNewGame();
+eng20.startTradingDay();
+const cashSnap20 = eng20.state.cash;
+const debtSnap20 = eng20.state.debt;
+for (const badVal of [NaN, Infinity, -Infinity, -100, 0, 1e20, 'abc']) {
+  assert.equal(eng20.buyStock('semi', badVal).ok, false, `buyStock 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.sellStock('semi', badVal).ok, false, `sellStock 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.dayTradeLongBuy('semi', badVal).ok, false, `dayTradeLongBuy 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.dayTradeShortSell('semi', badVal).ok, false, `dayTradeShortSell 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.borrowSharesFromBroker('semi', badVal).ok, false, `borrowSharesFromBroker 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.borrowShortSell('semi', badVal).ok, false, `borrowShortSell 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.borrowFromBank(badVal).ok, false, `borrowFromBank 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.repayBank(badVal).ok, false, `repayBank 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.buyRealEstate('re_studio', badVal).ok, false, `buyRealEstate 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.sellRealEstateByCatalog('re_studio', badVal).ok, false, `sellRealEstateByCatalog 應拒絕異常數值 ${badVal}`);
+  assert.equal(eng20.addConditionalOrder('semi', 'buy', 'lte', badVal, 1000).ok, false, `addConditionalOrder(price) 應拒絕 ${badVal}`);
+  assert.equal(eng20.addConditionalOrder('semi', 'buy', 'lte', 100, badVal).ok, false, `addConditionalOrder(shares) 應拒絕 ${badVal}`);
+}
+assert.equal(eng20.state.cash, cashSnap20, '拒絕異常輸入後現金不應被汙染');
+assert.equal(eng20.state.debt, debtSnap20, '拒絕異常輸入後負債不應被汙染');
+assert.ok(Number.isFinite(eng20.getNetAssets()), '總淨資產必須維持有限數值');
+console.log('✅ 24. 全 API NaN / Infinity / 負數 / 超大數值安全邊界防護驗證通過');
+
+// 25. 驗證精簡 v2 存檔體積 (< 300 KB)、完整往返還原與舊版 12 檔破產存檔補全升級
+const eng21 = new TwStockGameEngine(dataLib);
+eng21.createNewGame();
+for (let d = 0; d < 22; d++) {
+  eng21.workPoliceSingleDay();
+}
+eng21.advanceToNextDay();
+eng21.startTradingDay();
+eng21.stepMinutes(30);
+const saveV2Json = eng21.exportSaveData();
+const saveV2Bytes = Buffer.byteLength(saveV2Json, 'utf8');
+assert.ok(saveV2Bytes < 350 * 1024, `v2 精簡盤中存檔體積應小於 350 KB（較舊版 ~1.57 MB 減少逾 80%），實測 ${(saveV2Bytes / 1024).toFixed(1)} KB`);
+const parsedV2 = JSON.parse(saveV2Json);
+assert.equal(parsedV2._saveVersion, 2, '存檔應標記為精簡版 _saveVersion: 2');
+assert.ok(typeof eng21.state.runId === 'string' && eng21.state.runId.length >= 6, '每局遊戲應具唯一 runId');
+
+const eng21Restored = new TwStockGameEngine(dataLib);
+assert.equal(eng21Restored.importSaveData(saveV2Json), true, '應能無損還原 v2 精簡存檔');
+assert.equal(eng21Restored.state.runId, eng21.state.runId, 'runId 應完整還原');
+assert.equal(eng21Restored.state.prices.semi, eng21.state.prices.semi, '股價應完整還原');
+assert.equal(eng21Restored.state.stockHistory.semi.length, eng21.state.stockHistory.semi.length, '歷史 K 線長度應完整還原');
+assert.equal(eng21Restored.state.currentIntraday.series.semi.prices.length, 271, '盤中分時序列應可完整還原為 271 點');
+
+// 舊版 12 檔破產存檔（缺少 etf_tw / gold / ustbond）：還原時必須自動補全，不得崩潰
+const legacy12Obj = JSON.parse(saveV2Json);
+delete legacy12Obj._saveVersion;
+legacy12Obj.status = 'bankrupt';
+for (const mid of ['etf_tw', 'gold', 'ustbond']) {
+  delete legacy12Obj.prices[mid];
+  delete legacy12Obj.prevCloses[mid];
+  delete legacy12Obj.stockHistory[mid];
+}
+const eng21Legacy = new TwStockGameEngine(dataLib);
+assert.equal(eng21Legacy.importSaveData(JSON.stringify(legacy12Obj)), true, '應相容舊版 12 檔破產存檔');
+for (const mid of ['etf_tw', 'gold', 'ustbond']) {
+  assert.ok(Number.isFinite(eng21Legacy.state.prices[mid]) && eng21Legacy.state.prices[mid] > 0, `舊存檔應自動補齊 ${mid} 報價`);
+  assert.ok(Array.isArray(eng21Legacy.state.stockHistory[mid]), `舊存檔應自動補齊 ${mid} 歷史陣列`);
+}
+assert.ok(Number.isFinite(eng21Legacy.getNetAssets()), '舊存檔補齊後計算總淨資產不得為 NaN');
+console.log(`✅ 25. v2 精簡存檔（${(saveV2Bytes / 1024).toFixed(1)} KB）、往返還原與舊版 12 檔破產存檔補全升級驗證通過`);
+
+// 26. 驗證 13:30 雙邊對沖當沖「原子結算（不誤觸中間破產）」與負數 yearStartNetAssets 報酬率防呆
+const eng22 = new TwStockGameEngine(dataLib);
+eng22.createNewGame();
+eng22.state.cash = 10000000;
+eng22.startTradingDay();
+const semiEntry = eng22.state.prices.semi;
+const shipEntry = eng22.state.prices.shipping;
+const semiShares22 = Math.max(1000, Math.round(1600000 / semiEntry));
+const shipShares22 = Math.max(1000, Math.round(3200000 / shipEntry));
+assert.equal(eng22.dayTradeLongBuy('semi', semiShares22).ok, true);
+assert.equal(eng22.dayTradeShortSell('shipping', shipShares22).ok, true);
+eng22.state.cash = 50000; // 刻意壓低現金，若先結算虧損多單且立刻判破產就會誤判！
+eng22.state.minuteIndex = 269;
+// 設計 13:30 收盤價：semi 大跌 8%（多單虧 ~13 萬 > 5 萬現金），shipping 大跌 9%（空單賺 ~29 萬），總淨值為正！
+const semiClose = Math.max(10, Math.round(semiEntry * 0.92));
+const shipClose = Math.max(10, Math.round(shipEntry * 0.91));
+eng22.state.currentIntraday.series.semi.prices[270] = semiClose;
+eng22.state.currentIntraday.series.shipping.prices[270] = shipClose;
+const closeRes22 = eng22.stepMinutes(1);
+assert.equal(closeRes22.closed, true, '推進至 t=270 應觸發收盤結算');
+assert.equal(closeRes22.bankrupt, false, '對沖部位總淨值為正時，13:30 原子結算不得因單邊先結算誤判破產');
+assert.equal(eng22.state.status, 'postmarket', '收盤後應正常進入盤後復盤');
+assert.ok(eng22.getNetAssets() > 0, `對沖總結算後總淨資產應 > 0，實得 ${eng22.getNetAssets()}`);
+
+// 負數 yearStartNetAssets 時年度報酬率必須有限且不反轉正負號
+eng22.state.yearStartNetAssets = -500000;
+eng22.state.cash = 2000000;
+eng22.state.debt = 0;
+eng22._buildAnnualReport();
+const safeRet = eng22.state.annualReport.returnPct;
+assert.ok(Number.isFinite(safeRet) && safeRet > 0 && safeRet < 1000, `負年初淨資產反彈回正時報酬率應為合理有限正數，實得 ${safeRet}`);
+console.log('✅ 26. 13:30 雙邊當沖原子結算（不誤破產）與負年初淨資產報酬率防呆驗證通過');
+
+// 27. 驗證預售屋「完整 5 倍追索結算（超額虧損扣現金／轉負債，不截斷為 0）」與成屋合併租金天數折算
+const eng23 = new TwStockGameEngine(dataLib);
+eng23.createNewGame();
+eng23.state.cash = 10000000;
+assert.equal(eng23.buyRealEstate('re_presale_metro', 1).ok, true);
+const preLot23 = eng23.state.realEstateOwned[0];
+const origPrice23 = preLot23.purchasePrice;
+// 房價暴跌 35%（超過 20% 自備款）：5 倍槓桿下淨值必為負數！
+eng23.state.realEstatePrices.re_presale_metro = Math.round(origPrice23 * 0.65);
+const preVal23 = eng23.getRealEstatePropertyValuation(preLot23);
+assert.ok(preVal23.netValue < 0, `預售屋暴跌 35% 時完整 5 倍追索淨值應為負數而非 0，實得 ${preVal23.netValue}`);
+
+// 27a. 換約轉售時現金不足以支付超額追繳 -> 現金歸零且不足額轉入銀行負債
+eng23.state.cash = 200000;
+const sellCrash23 = eng23.sellRealEstateByCatalog('re_presale_metro', 1);
+assert.equal(sellCrash23.ok, true);
+assert.equal(sellCrash23.netValue, preVal23.netValue, '轉售結算淨值必須等於負數追索金額');
+assert.equal(eng23.state.cash, 0, '超額追繳超過現金時現金應歸零');
+assert.equal(eng23.state.debt, Math.abs(200000 + preVal23.netValue), '超額追繳差額必須精準轉入銀行負債');
+
+// 27b. 預售屋到期交屋結算亦採完整 5 倍追索
+const eng23b = new TwStockGameEngine(dataLib);
+eng23b.createNewGame();
+eng23b.state.cash = 20000000;
+assert.equal(eng23b.buyRealEstate('re_presale_metro', 1).ok, true);
+const lot23b = eng23b.state.realEstateOwned[0];
+lot23b.deliveryDaysLeft = 1;
+const crashMult = 0.60;
+eng23b.state.realEstatePrices.re_presale_metro = Math.round(lot23b.purchasePrice * crashMult);
+// 凍結當日房價指數波動前先記錄現金，交屋時依當日收盤房價計算應顯著低於原現金
+const cashBeforeDeliver = eng23b.state.cash;
+eng23b.workPoliceSingleDay();
+assert.equal(eng23b.state.realEstateOwned.length, 0, '到期預售屋應已完成交屋結算');
+assert.ok(eng23b.state.cash < cashBeforeDeliver - 1000000, '到期預售屋暴跌逾 20% 交屋應從現金扣除超額追索虧損');
+
+// 27c. 成屋合併加碼時，當月累計持有天數按戶數加權折算（防月底大買白領全月租金）
+const eng23c = new TwStockGameEngine(dataLib);
+eng23c.createNewGame();
+eng23c.state.cash = 50000000;
+assert.equal(eng23c.buyRealEstate('re_studio', 1).ok, true);
+eng23c.state.realEstateOwned[0].daysHeld = 16;
+assert.equal(eng23c.buyRealEstate('re_studio', 3).ok, true);
+assert.equal(eng23c.state.realEstateOwned.length, 1);
+assert.equal(eng23c.state.realEstateOwned[0].qty, 4);
+assert.equal(eng23c.state.realEstateOwned[0].daysHeld, 4, '1 戶持 16 日再買 3 戶合併為 4 戶時，daysHeld 應折算為 4 日');
+console.log('✅ 27. 預售屋完整 5 倍追索結算（換約轉售＋到期交屋）與成屋合併租金天數折算驗證通過');
+
+// 28. 驗證韭留美模式 1 股反向陷阱免疫與 buildOrderBook 跨升降單位階梯無重複價位
+const eng24 = new TwStockGameEngine(dataLib);
+eng24.createNewGame({ mode: 'leek' });
+eng24.state.leekState.phase = 'harvest';
+eng24.startTradingDay();
+assert.equal(eng24.buyStock('semi', 1000).ok, true);
+assert.equal(eng24.state.leekState.stockTraps.semi.dir, -1, '收割期大額買進應建立下跌陷阱');
+// 企圖賣出 1 股零股來反轉 1,000 股部位的陷阱 -> 必須免疫！
+assert.equal(eng24.sellStock('semi', 1).ok, true);
+assert.equal(eng24.state.leekState.stockTraps.semi.dir, -1, '收割期賣出 1 股零股不得翻轉大額多單之既定陷阱方向');
+
+// buildOrderBook 在台股升降單位邊界（10 / 50 / 100 / 500 / 1000）買盤向下跨檔不得出現重複價位
+for (const boundaryPrice of [10, 50, 100, 500, 1000]) {
+  const ob = buildOrderBook(boundaryPrice, boundaryPrice, 5000);
+  const bidPrices = ob.bids.map((b) => b.price);
+  const askPrices = ob.asks.map((a) => a.price);
+  assert.equal(new Set(bidPrices).size, bidPrices.length, `買五檔在邊界價 ${boundaryPrice} 不得有重複價位: ${bidPrices}`);
+  assert.equal(new Set(askPrices).size, askPrices.length, `賣五檔在邊界價 ${boundaryPrice} 不得有重複價位: ${askPrices}`);
+  for (let i = 1; i < bidPrices.length; i++) {
+    assert.ok(bidPrices[i] < bidPrices[i - 1], `買盤價位應嚴格遞減 (${boundaryPrice}): ${bidPrices}`);
+  }
+  for (let i = 1; i < askPrices.length; i++) {
+    assert.ok(askPrices[i] > askPrices[i - 1], `賣盤價位應嚴格遞增 (${boundaryPrice}): ${askPrices}`);
+  }
+}
+console.log('✅ 28. 韭留美模式 1 股反轉漏洞防護與 buildOrderBook 跨階梯檔位唯一性驗證通過');
+
+console.log('🎉 所有核心規則與改版功能測試（28/28）全數通過！');

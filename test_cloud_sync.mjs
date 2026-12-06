@@ -302,4 +302,185 @@ assert.equal(fallbackProfile.email, 'hero@gmail.com');
 assert.equal(fallbackProfile.name, 'Drive備援名稱');
 console.log('✅ 5. Session 還原、401 權杖過期優雅處理與 Drive About 備援驗證通過');
 
-console.log('🎉 所有 Google 雲端存檔自動化測試（5/5）全數通過！');
+// 6. 並發互斥佇列 + 寫入前合併（Merge-Before-Write）：防止裝置 A 上傳覆寫掉裝置 B 較新的另一模式進度，且不產生重複檔
+const raceDriveStore = new Map();
+let raceFileCounter = 1;
+const raceFetch = async (url, opts = {}) => {
+  const method = (opts.method || 'GET').toUpperCase();
+  // 人為加入微幅非同步延遲以觸發並發競爭條件
+  await new Promise((r) => setTimeout(r, 15));
+  if (url.includes('/oauth2/v3/userinfo')) {
+    return { status: 200, ok: true, json: async () => ({ email: 'race@gmail.com', name: '競態測試員' }) };
+  }
+  if (method === 'GET' && url.includes('/drive/v3/files?spaces=appDataFolder')) {
+    const files = [];
+    for (const [id, rec] of raceDriveStore.entries()) {
+      files.push({ id, name: rec.name, modifiedTime: new Date().toISOString() });
+    }
+    return { status: 200, ok: true, json: async () => ({ files }) };
+  }
+  const mediaMatch = url.match(/\/drive\/v3\/files\/([^?]+)\?alt=media/);
+  if (method === 'GET' && mediaMatch) {
+    const rec = raceDriveStore.get(decodeURIComponent(mediaMatch[1]));
+    if (!rec) return { status: 404, ok: false, text: async () => '' };
+    return { status: 200, ok: true, text: async () => rec.content };
+  }
+  if (method === 'POST' && url.includes('/upload/drive/v3/files?uploadType=multipart')) {
+    const ct = opts.headers['Content-Type'] || '';
+    const bMatch = ct.match(/boundary=([^\s;]+)/);
+    const parts = String(opts.body).split(`--${bMatch[1]}`).filter((p) => p.includes('\r\n\r\n'));
+    const content = parts[1].split('\r\n\r\n')[1].trim();
+    const id = `race_file_${raceFileCounter++}`;
+    raceDriveStore.set(id, { name: TwCloudSync.CLOUD_FILE_NAME, parents: ['appDataFolder'], content });
+    return { status: 200, ok: true, json: async () => ({ id }) };
+  }
+  const patchMatch = url.match(/\/upload\/drive\/v3\/files\/([^?]+)\?uploadType=media/);
+  if (method === 'PATCH' && patchMatch) {
+    const rec = raceDriveStore.get(decodeURIComponent(patchMatch[1]));
+    if (!rec) return { status: 404, ok: false, json: async () => ({}) };
+    rec.content = String(opts.body);
+    return { status: 200, ok: true, json: async () => ({ id: decodeURIComponent(patchMatch[1]) }) };
+  }
+  if (url.includes('oauth2.googleapis.com/revoke')) {
+    return { status: 200, ok: true, text: async () => '' };
+  }
+  throw new Error(`Unexpected race fetch: ${method} ${url}`);
+};
+
+let dev1Snap = {
+  profile: { email: 'race@gmail.com', name: '競態測試員', updatedAt: 1000 },
+  saves: { normal: { updatedAt: 2000, data: normalOld }, leek: { updatedAt: 1000, data: null } },
+  leaderboard: [],
+};
+const dev1Ctrl = TwCloudSync.createCloudSyncController({
+  fetchImpl: raceFetch,
+  loadGis: createMockGis('tok_race_1'),
+  storage: createMemStore(),
+  sessionStore: createMemStore(),
+  isOriginSupported: () => true,
+  getLocalSnapshot: () => dev1Snap,
+  applyMergedSnapshot: (m) => { dev1Snap = m; },
+});
+dev1Ctrl.setCustomClientId('999888777666-stockgod.apps.googleusercontent.com');
+await dev1Ctrl.signIn();
+
+// 同時並發呼叫 syncNow + flushUploadNow -> 必須序列化且只保留單一檔案
+dev1Snap.saves.normal = { updatedAt: 4000, data: normalNew };
+const [r1, r2] = await Promise.all([dev1Ctrl.syncNow(), dev1Ctrl.flushUploadNow()]);
+assert.equal(r1.ok, true);
+assert.equal(r2.ok, true);
+assert.equal(raceDriveStore.size, 1, '並發同步與上傳不得建立重複雲端檔案');
+
+// 模擬裝置 B 在雲端寫入更新的 leek 模式存檔（ts=8000），接著裝置 A 更新 normal（ts=9000）並上傳 -> 必須保留裝置 B 的 leek！
+const onlyFile = [...raceDriveStore.values()][0];
+const cloudObj = JSON.parse(onlyFile.content);
+cloudObj.saves.leek = { updatedAt: 8000, data: leekNew };
+onlyFile.content = JSON.stringify(cloudObj);
+
+dev1Snap.saves.normal = { updatedAt: 9000, data: JSON.stringify({ year: 2, totalDaysElapsed: 60, gameMode: 'normal' }) };
+const mbwRes = await dev1Ctrl.flushUploadNow();
+assert.equal(mbwRes.ok, true);
+const finalCloudObj = JSON.parse([...raceDriveStore.values()][0].content);
+assert.equal(finalCloudObj.saves.leek.data, leekNew, 'Merge-before-write 必須完整保留他機較新的韭留美模式存檔');
+assert.equal(dev1Snap.saves.leek.data, leekNew, 'Merge-before-write 亦須將他機較新模式回寫至本機狀態');
+console.log('✅ 6. 並發互斥鎖與 Merge-Before-Write（零重複建檔、零跨模式靜默覆寫）驗證通過');
+
+// 7. 榜單合併進階驗證：同筆數 ID 差異偵測、截斷 40 筆前先依績效排序、刪除與清空墓碑同步
+const localRecsSameLen = [{ id: 'rec_A', name: '玩家A', netAssets: 3000000, returnPct: 200 }];
+const cloudRecsSameLen = [{ id: 'rec_B', name: '玩家B', netAssets: 4000000, returnPct: 300 }];
+const diffMerge = TwCloudSync.mergeCloudAndLocalSnapshot(
+  { saves: {}, leaderboard: localRecsSameLen },
+  { saves: {}, leaderboard: cloudRecsSameLen }
+);
+assert.equal(diffMerge.needsLocalApply, true, '本機與雲端榜單筆數相同但內容不同時必須觸發 needsLocalApply');
+assert.equal(diffMerge.needsCloudUpload, true, '本機與雲端榜單筆數相同但內容不同時必須觸發 needsCloudUpload');
+assert.equal(diffMerge.merged.leaderboard.length, 2);
+
+// 45 筆高績效 + 低績效混合 -> 截斷至 40 筆時必須保留最高績效者，不得丟棄最強紀錄
+const manyRecs = [];
+for (let i = 0; i < 42; i++) {
+  manyRecs.push({ id: `low_${i}`, name: `低分${i}`, netAssets: 1100000 + i * 1000, returnPct: 10 + i * 0.1 });
+}
+const topRec = { id: 'top_goat', name: '股神本人', netAssets: 99999999, returnPct: 9899 };
+const capMerge = TwCloudSync.mergeCloudAndLocalSnapshot(
+  { saves: {}, leaderboard: manyRecs },
+  { saves: {}, leaderboard: [topRec] }
+);
+assert.equal(capMerge.merged.leaderboard.length, 40, '榜單上限應精確截斷至 40 筆');
+assert.equal(capMerge.merged.leaderboard[0].id, 'top_goat', '截斷 40 筆前應先排序，絕不可丟棄最高績效紀錄');
+
+// 單筆刪除墓碑（leaderboardDeletedIds）與清空墓碑（leaderboardClearedAt）防止舊紀錄跨裝置復活
+const delMerge = TwCloudSync.mergeCloudAndLocalSnapshot(
+  {
+    saves: {},
+    leaderboard: [{ id: 'keep_1', name: '保留', netAssets: 2000000, updatedAt: 5000 }],
+    leaderboardDeletedIds: ['del_me'],
+    leaderboardClearedAt: 4000,
+  },
+  {
+    saves: {},
+    leaderboard: [
+      { id: 'del_me', name: '應被刪', netAssets: 9000000, updatedAt: 3000 },
+      { id: 'old_before_clear', name: '清空前舊紀錄', netAssets: 8000000, updatedAt: 2000 },
+      { id: 'new_after_clear', name: '清空後新紀錄', netAssets: 6000000, updatedAt: 6000 },
+    ],
+    leaderboardDeletedIds: [],
+    leaderboardClearedAt: 0,
+  }
+);
+const mergedIds = delMerge.merged.leaderboard.map((r) => r.id);
+assert.ok(mergedIds.includes('keep_1'), '應保留有效本機紀錄');
+assert.ok(mergedIds.includes('new_after_clear'), '清空時間點之後的新紀錄應保留');
+assert.ok(!mergedIds.includes('del_me'), '已寫入 leaderboardDeletedIds 墓碑的紀錄不可復活');
+assert.ok(!mergedIds.includes('old_before_clear'), '早於 leaderboardClearedAt 的舊紀錄不可復活');
+console.log('✅ 7. 榜單合併（同長 ID 差異偵測、先排序再截斷 40 筆、刪除／清空墓碑不復活）驗證通過');
+
+// 8. 損毀雲端 JSON 防護（不誤覆寫雲端資料）與 signOut 非 GIS 備援撤銷權杖
+const corruptStore = new Map([
+  ['bad_file_1', { name: TwCloudSync.CLOUD_FILE_NAME, parents: ['appDataFolder'], content: '{CORRUPT_JSON_TRUNCATED' }],
+]);
+const corruptFetch = async (url, opts = {}) => {
+  const method = (opts.method || 'GET').toUpperCase();
+  if (url.includes('/oauth2/v3/userinfo')) {
+    return { status: 200, ok: true, json: async () => ({ email: 'corrupt@gmail.com', name: '受損測試' }) };
+  }
+  if (method === 'GET' && url.includes('/drive/v3/files?spaces=appDataFolder')) {
+    return { status: 200, ok: true, json: async () => ({ files: [{ id: 'bad_file_1', name: TwCloudSync.CLOUD_FILE_NAME }] }) };
+  }
+  if (method === 'GET' && url.includes('alt=media')) {
+    return { status: 200, ok: true, text: async () => corruptStore.get('bad_file_1').content };
+  }
+  if (url.includes('oauth2.googleapis.com/revoke')) {
+    revokeCalledCount += 1;
+    return { status: 200, ok: true, text: async () => '' };
+  }
+  if (method === 'PATCH' || method === 'POST') {
+    throw new Error('損毀雲端 JSON 絕不應被靜默覆寫！');
+  }
+  throw new Error(`Unexpected corruptFetch: ${method} ${url}`);
+};
+let revokeCalledCount = 0;
+const corruptCtrl = TwCloudSync.createCloudSyncController({
+  fetchImpl: corruptFetch,
+  loadGis: createMockGis('tok_corrupt_test'),
+  storage: createMemStore(),
+  sessionStore: createMemStore(),
+  isOriginSupported: () => true,
+  getLocalSnapshot: () => ({ saves: { normal: { updatedAt: 1000, data: normalOld } }, leaderboard: [] }),
+  applyMergedSnapshot: () => {},
+});
+corruptCtrl.setCustomClientId('999888777666-stockgod.apps.googleusercontent.com');
+const corruptSignIn = await corruptCtrl.signIn();
+assert.equal(corruptSignIn.ok, false, '雲端 JSON 損毀時 signIn 應回報 ok: false 提醒使用者');
+assert.equal(corruptSignIn.email, 'corrupt@gmail.com');
+assert.equal(corruptSignIn.syncResult.ok, false, '雲端 JSON 損毀時同步應回報錯誤而非視為空檔覆寫');
+assert.equal(corruptStore.get('bad_file_1').content, '{CORRUPT_JSON_TRUNCATED', '受損雲端檔案不得被靜默覆寫');
+
+// signOut 在 window.google 不存在時，應透過 oauth2.googleapis.com/revoke 撤銷權杖
+corruptCtrl.signOut();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(corruptCtrl.getStatus().isConnected, false, 'signOut 後必須中斷連線狀態');
+assert.ok(revokeCalledCount >= 1, '非 GIS 環境下 signOut 應透過 OAuth2 revoke 端點撤銷存取權杖');
+console.log('✅ 8. 損毀雲端 JSON 保護（不覆寫）與 signOut 非 GIS 權杖撤銷備援驗證通過');
+
+console.log('🎉 所有 Google 雲端存檔自動化測試（8/8）全數通過！');
